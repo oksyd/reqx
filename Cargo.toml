@@ -2,7 +2,7 @@
 name = "reqx"
 version = "0.2.11"
 edition = "2024"
-rust-version = "1.99.0"
+rust-version = "1.99.1"
 description = "Rust HTTP transport client for API SDK libraries with retry, timeout, idempotency, proxy, and pluggable TLS backends"
 license = "MIT"
 documentation = "https://docs.rs/reqx"
@@ -54,7 +54,7 @@ blocking-tls-native = ["_blocking", "dep:native-tls", "ureq/native-tls"]
 otel = ["dep:opentelemetry"]
 
 [dependencies]
-tokio = { version = "1.53.3", default-features = false, features = ["io-util", "rt", "sync", "time"], optional = true }
+tokio = { version = "1.54.0", default-features = false, features = ["io-util", "rt", "sync", "time"], optional = true }
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"], optional = true }
 futures-core = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
@@ -70,13 +70,13 @@ tower-service = { version = "0.3.3", default-features = false, optional = true }
 url = { version = "2.5.8", default-features = false, features = ["std"] }
 
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "webpki-tokio"], optional = true }
-rustls = { version = "0.23.45", default-features = false, features = ["std", "tls12"], optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"], optional = true }
 rustls-graviola = { version = "0.4.0", default-features = false, optional = true }
 rustls-native-certs = { version = "0.8.5", optional = true }
 hyper-tls = { version = "0.6.0", default-features = false, optional = true }
 native-tls = { version = "0.2.18", optional = true }
-webpki-root-certs = { version = "1.0.9", optional = true }
-webpki-roots = { version = "1.0.9", optional = true }
+webpki-root-certs = { version = "1.0.10", optional = true }
+webpki-roots = { version = "1.0.10", optional = true }
 
 ureq = { version = "3.4.2", default-features = false, optional = true }
 
@@ -88,7 +88,7 @@ sha2 = { version = "0.11.1", default-features = false, optional = true }
 
 brotli = { version = "9.0.0", default-features = false, features = ["std"], optional = true }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
-zstd = { version = "0.14.2", default-features = false, optional = true }
+zstd = { version = "0.14.3", default-features = false, optional = true }
 
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 rand = { version = "0.10.3", default-features = false, features = ["thread_rng"] }
@@ -99,7 +99,7 @@ opentelemetry = { version = "0.33.1", default-features = false, features = ["met
 criterion = { version = "0.8.2", default-features = false, features = ["async_tokio"] }
 rcgen = "0.14.10"
 rustls-graviola = "0.4.0"
-tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.0", default-features = false, features = ["macros", "rt-multi-thread"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }

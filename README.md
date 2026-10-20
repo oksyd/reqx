@@ -10,7 +10,7 @@ timeouts, streaming, and pluggable TLS backends.
 
 ## Installation
 
-Requires Rust 1.99.0 or newer.
+Requires Rust 1.99.1 or newer.
 
 ```bash
 cargo add reqx
