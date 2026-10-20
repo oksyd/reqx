@@ -1,3 +1,8 @@
+## [0.2.11] - 2026-10-14
+
+### ⚙️ Miscellaneous Tasks
+
+- Release reqx version 0.2.11
 ## [0.2.10] - 2026-10-09
 
 ### ⚙️ Miscellaneous Tasks
