@@ -101,7 +101,7 @@ pub enum ErrorCode {
     InvalidProxyConfig,
     /// Timeout settings were invalid.
     InvalidTimeoutConfig,
-    /// The client name was invalid for diagnostics or HTTP header usage.
+    /// The client name was invalid for metrics or diagnostics.
     InvalidClientNameConfig,
     /// Concurrency limit settings were invalid.
     InvalidConcurrencyLimitConfig,
@@ -145,6 +145,8 @@ pub enum ErrorCode {
     InvalidHeaderName,
     /// A header value was invalid.
     InvalidHeaderValue,
+    /// An idempotency key was empty or contained only HTTP whitespace.
+    InvalidIdempotencyKey,
     /// Decoding a compressed response body failed.
     DecodeContentEncoding,
     /// A request could not enter a closed concurrency limiter.
@@ -201,6 +203,7 @@ impl ErrorCode {
         Self::DecodeText,
         Self::InvalidHeaderName,
         Self::InvalidHeaderValue,
+        Self::InvalidIdempotencyKey,
         Self::DecodeContentEncoding,
         Self::ConcurrencyLimitClosed,
         Self::TlsBackendUnavailable,
@@ -252,6 +255,7 @@ impl ErrorCode {
             Self::DecodeText => "decode_text",
             Self::InvalidHeaderName => "invalid_header_name",
             Self::InvalidHeaderValue => "invalid_header_value",
+            Self::InvalidIdempotencyKey => "invalid_idempotency_key",
             Self::DecodeContentEncoding => "decode_content_encoding",
             Self::ConcurrencyLimitClosed => "concurrency_limit_closed",
             Self::TlsBackendUnavailable => "tls_backend_unavailable",
@@ -280,7 +284,9 @@ impl ErrorCode {
 ///
 /// Method/URI metadata is present only when an HTTP request exists. Library
 /// request URI metadata is redacted; HTTP body previews, JSON/text excerpts, and
-/// underlying source errors may contain application data. Stream reader traits
+/// underlying source errors may contain application data. JSON error formatting
+/// omits the source message; explicitly inspecting its `source` or traversing
+/// [`std::error::Error::source`] can still expose response values. Stream reader traits
 /// wrap these errors in `std::io::Error`; their helpers return `reqx::Result`.
 /// Resumable uploads use the separate `advanced::ResumableUploadError<E>` type.
 ///
@@ -560,7 +566,11 @@ pub enum Error {
         body: String,
     },
     /// Deserializing a JSON response body failed.
-    #[error("failed to decode response json: {source}")]
+    ///
+    /// Default formatting includes only the error category and location. The
+    /// original `source` and `body` remain available for explicit diagnostics
+    /// and may contain response data, including custom deserializer messages.
+    #[error("deserialize_json: category={:?}, line={}, column={}", .source.classify(), .source.line(), .source.column())]
     DeserializeJson {
         #[source]
         /// Source deserialization error.
@@ -595,6 +605,9 @@ pub enum Error {
         /// Source header parsing error.
         source: http::header::InvalidHeaderValue,
     },
+    /// An idempotency key was empty or contained only spaces and horizontal tabs.
+    #[error("idempotency key must contain a byte other than space or horizontal tab")]
+    InvalidIdempotencyKey,
     /// Decoding a compressed response body failed.
     #[error("failed to decode response content-encoding {encoding} for {method} {uri}: {message}")]
     DecodeContentEncoding {
@@ -746,6 +759,7 @@ impl Error {
             Self::DecodeText { .. } => ErrorCode::DecodeText,
             Self::InvalidHeaderName { .. } => ErrorCode::InvalidHeaderName,
             Self::InvalidHeaderValue { .. } => ErrorCode::InvalidHeaderValue,
+            Self::InvalidIdempotencyKey => ErrorCode::InvalidIdempotencyKey,
             Self::DecodeContentEncoding { .. } => ErrorCode::DecodeContentEncoding,
             Self::ConcurrencyLimitClosed => ErrorCode::ConcurrencyLimitClosed,
             Self::FeatureUnavailable { .. } => ErrorCode::FeatureUnavailable,

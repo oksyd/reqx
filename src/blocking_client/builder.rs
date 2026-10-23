@@ -68,9 +68,10 @@ impl ClientBuilder {
         let dns_overrides = self.validate()?;
 
         let otel = if self.otel_enabled {
-            OtelTelemetry::try_enabled_with_path_normalizer(
+            OtelTelemetry::try_enabled(
                 self.client_name.clone(),
                 self.otel_path_normalizer,
+                self.otel_propagation_origins,
             )?
         } else {
             OtelTelemetry::disabled()
@@ -85,7 +86,6 @@ impl ClientBuilder {
         let (direct_config, proxy_config_for_agent) = make_agent_configs(
             self.tls_backend,
             &self.tls_options,
-            &self.client_name,
             self.pool_idle_timeout,
             self.pool_max_idle_per_host,
             self.transport_options.pool_max_idle_connections,

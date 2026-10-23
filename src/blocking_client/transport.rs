@@ -421,7 +421,6 @@ fn build_sync_tls_config(
 pub(super) fn make_agent_configs(
     tls_backend: TlsBackend,
     tls_options: &TlsOptions,
-    client_name: &str,
     pool_idle_timeout: Duration,
     pool_max_idle_per_host: usize,
     pool_max_idle_connections: usize,
@@ -434,7 +433,7 @@ pub(super) fn make_agent_configs(
             // reqx owns redirect semantics; keep ureq from auto-following 3xx.
             .max_redirects(0)
             .max_redirects_will_error(false)
-            .user_agent(client_name)
+            .user_agent(ureq::config::AutoHeaderValue::None)
             .max_idle_age(pool_idle_timeout)
             .max_idle_connections_per_host(pool_max_idle_per_host)
             .max_idle_connections(pool_max_idle_connections)
@@ -467,7 +466,6 @@ pub(super) fn make_agent_configs(
 pub(super) fn make_agent_configs(
     tls_backend: TlsBackend,
     _tls_options: &TlsOptions,
-    _client_name: &str,
     _pool_idle_timeout: Duration,
     _pool_max_idle_per_host: usize,
     _pool_max_idle_connections: usize,

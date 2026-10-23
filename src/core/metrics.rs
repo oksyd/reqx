@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use http::Method;
+use http::{HeaderMap, Method, Uri};
 
 use crate::core::error::{Error, ErrorCode, TimeoutPhase, TransportErrorKind};
 use crate::core::otel::{OtelRequestSpan, OtelTelemetry};
@@ -165,6 +165,12 @@ pub(crate) struct PendingRequest {
 }
 
 impl PendingRequest {
+    pub(crate) fn inject_context(&self, uri: &Uri, headers: &mut HeaderMap) {
+        if let Some(span) = &self.request_span {
+            self.metrics.otel.inject_context(span, uri, headers);
+        }
+    }
+
     pub(crate) fn complete_success(mut self, status: u16) {
         self.completed = true;
         self.metrics
@@ -381,6 +387,7 @@ impl ClientMetrics {
             | Error::DecodeText { .. }
             | Error::InvalidHeaderName { .. }
             | Error::InvalidHeaderValue { .. }
+            | Error::InvalidIdempotencyKey
             | Error::DecodeContentEncoding { .. }
             | Error::ConcurrencyLimitClosed
             | Error::FeatureUnavailable { .. }

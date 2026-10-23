@@ -180,3 +180,39 @@ fn post_with_idempotency_key_is_retryable() {
     headers.insert("idempotency-key", http::HeaderValue::from_static("abc"));
     assert!(request_supports_retry(&http::Method::POST, &headers));
 }
+
+#[test]
+fn retry_eligibility_requires_a_nonblank_key_for_mutating_methods() {
+    for key in ["", " ", "\t", " \t \t"] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "idempotency-key",
+            key.parse().expect("valid HTTP whitespace"),
+        );
+        for method in [http::Method::POST, http::Method::PATCH] {
+            assert!(!request_supports_retry(&method, &headers));
+        }
+        for method in [
+            http::Method::GET,
+            http::Method::HEAD,
+            http::Method::PUT,
+            http::Method::DELETE,
+            http::Method::OPTIONS,
+            http::Method::TRACE,
+        ] {
+            assert!(request_supports_retry(&method, &headers));
+        }
+    }
+    for key in ["operation-1", " \toperation-1\t ", "\"quoted-key\""] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("idempotency-key", key.parse().expect("valid key"));
+        assert!(request_supports_retry(&http::Method::POST, &headers));
+        #[cfg(any(feature = "_async", feature = "_blocking"))]
+        assert_eq!(
+            super::parse_idempotency_key(key)
+                .expect("accepted key")
+                .as_bytes(),
+            key.as_bytes()
+        );
+    }
+}

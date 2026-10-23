@@ -96,6 +96,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"], optional = true }
 
 [dev-dependencies]
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing"] }
 criterion = { version = "0.8.2", default-features = false, features = ["async_tokio"] }
 rcgen = "0.14.10"
 rustls-graviola = "0.4.0"

@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use crate::IDEMPOTENCY_KEY_HEADER;
 use crate::core::policy::{RedirectPolicy, StatusPolicy};
 use crate::core::request_builder::RequestExecutionOverrides;
-use crate::core::retry::RetryPolicy;
+use crate::core::retry::{RetryPolicy, parse_idempotency_key};
 use crate::core::util::{
     append_query, mark_sensitive_header_value, parse_header_name, parse_header_value,
 };
@@ -91,9 +91,14 @@ impl RequestBuilder {
     /// Use a stable key for the same logical operation, and only with a server
     /// that implements idempotency. The key makes a replayable request eligible
     /// for retry; it does not make a reader/stream body replayable or implement
-    /// server-side deduplication. Invalid header values return an error now.
+    /// server-side deduplication. Invalid header values, empty keys, and keys
+    /// containing only spaces or horizontal tabs return an error immediately.
+    /// Accepted keys are preserved without trimming or imposing a business format.
     pub fn idempotency_key(self, key: &str) -> crate::Result<Self> {
-        self.try_header(IDEMPOTENCY_KEY_HEADER, key)
+        Ok(self.header(
+            HeaderName::from_static(IDEMPOTENCY_KEY_HEADER),
+            parse_idempotency_key(key)?,
+        ))
     }
 
     /// Appends one query parameter pair.

@@ -421,7 +421,7 @@ fn build_rejects_empty_client_name() {
 }
 
 #[test]
-fn build_rejects_client_name_that_is_not_a_header_value() {
+fn build_rejects_control_characters_in_client_name() {
     crate::test_support::install_crypto_provider();
     let result = Client::builder("https://api.example.com")
         .client_name("bad\r\nuser-agent")
@@ -436,7 +436,7 @@ fn build_rejects_client_name_that_is_not_a_header_value() {
             message,
         } => {
             assert_eq!(client_name_len, "bad\r\nuser-agent".len());
-            assert_eq!(message, "client_name must be a valid HTTP header value");
+            assert_eq!(message, "client_name must not contain control characters");
         }
         other => panic!("unexpected error: {other}"),
     }

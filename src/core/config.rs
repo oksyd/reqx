@@ -1,8 +1,5 @@
 use std::time::Duration;
 
-use http::header::USER_AGENT;
-use http::{HeaderMap, HeaderValue};
-
 use crate::core::error::Error;
 use crate::core::policy::{RedirectPolicy, StatusPolicy};
 use crate::core::retry::RetryPolicy;
@@ -95,10 +92,7 @@ fn invalid_timeout_config(
     }
 }
 
-pub(crate) fn default_headers_with_user_agent(
-    client_name: &str,
-    mut default_headers: HeaderMap,
-) -> crate::Result<HeaderMap> {
+pub(crate) fn validate_client_name(client_name: &str) -> crate::Result<()> {
     let invalid_config = |message| Error::InvalidClientNameConfig {
         client_name_len: client_name.len(),
         message,
@@ -106,12 +100,12 @@ pub(crate) fn default_headers_with_user_agent(
     if client_name.trim().is_empty() {
         return Err(invalid_config("client_name must not be empty"));
     }
-    let user_agent = HeaderValue::from_str(client_name)
-        .map_err(|_| invalid_config("client_name must be a valid HTTP header value"))?;
-    if !default_headers.contains_key(USER_AGENT) {
-        default_headers.insert(USER_AGENT, user_agent);
+    if client_name.chars().any(char::is_control) {
+        return Err(invalid_config(
+            "client_name must not contain control characters",
+        ));
     }
-    Ok(default_headers)
+    Ok(())
 }
 
 impl ClientProfile {
@@ -155,36 +149,19 @@ impl ClientProfile {
 mod tests {
     use std::time::Duration;
 
-    use http::header::USER_AGENT;
-    use http::{HeaderMap, HeaderValue};
-
-    use super::{ClientProfile, default_headers_with_user_agent, validate_timeout_config};
+    use super::{ClientProfile, validate_client_name, validate_timeout_config};
     use crate::core::error::Error;
     use crate::core::policy::RedirectPolicy;
 
     #[test]
-    fn common_build_config_injects_user_agent_when_absent() {
-        let headers = default_headers_with_user_agent("reqx-test", HeaderMap::new())
-            .expect("common config should validate");
-
-        assert_eq!(
-            headers.get(USER_AGENT),
-            Some(&HeaderValue::from_static("reqx-test"))
-        );
-    }
-
-    #[test]
-    fn common_build_config_preserves_explicit_user_agent() {
-        let mut default_headers = HeaderMap::new();
-        default_headers.insert(USER_AGENT, HeaderValue::from_static("custom-sdk"));
-
-        let headers = default_headers_with_user_agent("reqx-test", default_headers)
-            .expect("common config should validate");
-
-        assert_eq!(
-            headers.get(USER_AGENT),
-            Some(&HeaderValue::from_static("custom-sdk"))
-        );
+    fn client_names_accept_unicode_but_reject_empty_and_control_characters() {
+        assert!(validate_client_name("订单服务 / internal").is_ok());
+        for name in ["", "   ", "bad\r\nname", "bad\tname"] {
+            assert!(matches!(
+                validate_client_name(name),
+                Err(Error::InvalidClientNameConfig { .. })
+            ));
+        }
     }
 
     #[test]

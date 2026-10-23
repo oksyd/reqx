@@ -3,16 +3,16 @@ mod enabled {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use http::Method;
-    use http::Uri;
-    use opentelemetry::KeyValue;
+    use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
     use opentelemetry::global;
     use opentelemetry::metrics::{Counter, Histogram};
-    use opentelemetry::trace::{Span, SpanKind, Status, Tracer};
+    use opentelemetry::propagation::Injector;
+    use opentelemetry::trace::{Span, SpanKind, Status, TraceContextExt, Tracer};
+    use opentelemetry::{Context, KeyValue};
 
     use crate::core::error::Error;
     use crate::core::extensions::OtelPathNormalizer;
-    use crate::core::util::normalize_host_key;
+    use crate::core::util::{normalize_host_key, same_origin};
 
     #[derive(Clone, Debug, Default)]
     pub(crate) struct OtelTelemetry {
@@ -22,6 +22,7 @@ mod enabled {
     struct OtelInner {
         client_name: Arc<str>,
         path_normalizer: Arc<dyn OtelPathNormalizer>,
+        propagation_origins: Vec<Uri>,
         tracer: global::BoxedTracer,
         requests_started: Counter<u64>,
         requests_succeeded: Counter<u64>,
@@ -42,13 +43,14 @@ mod enabled {
 
     #[derive(Debug, Default)]
     pub(crate) struct OtelRequestSpan {
-        span: Option<global::BoxedSpan>,
+        context: Option<Context>,
     }
 
     impl OtelTelemetry {
-        pub(crate) fn try_enabled_with_path_normalizer(
+        pub(crate) fn try_enabled(
             client_name: impl Into<String>,
             path_normalizer: Arc<dyn OtelPathNormalizer>,
+            propagation_origins: Vec<Uri>,
         ) -> crate::Result<Self> {
             let meter = global::meter("reqx");
             let tracer = global::tracer("reqx");
@@ -57,6 +59,7 @@ mod enabled {
                 inner: Some(Arc::new(OtelInner {
                     client_name,
                     path_normalizer,
+                    propagation_origins,
                     tracer,
                     requests_started: meter
                         .u64_counter("reqx.request.started")
@@ -158,11 +161,12 @@ mod enabled {
             } else {
                 "reqx.http.request"
             };
+            let parent = Context::current();
             let mut span = inner
                 .tracer
                 .span_builder(operation)
                 .with_kind(SpanKind::Client)
-                .start(&inner.tracer);
+                .start_with_context(&inner.tracer, &parent);
             for attribute in request_span_attributes(
                 Arc::clone(&inner.client_name),
                 inner.path_normalizer.as_ref(),
@@ -172,50 +176,90 @@ mod enabled {
                 span.set_attribute(attribute);
             }
 
-            OtelRequestSpan { span: Some(span) }
+            OtelRequestSpan {
+                context: Some(parent.with_span(span)),
+            }
+        }
+
+        pub(crate) fn inject_context(
+            &self,
+            request_span: &OtelRequestSpan,
+            uri: &Uri,
+            headers: &mut HeaderMap,
+        ) {
+            let Some(inner) = &self.inner else {
+                return;
+            };
+            if inner.propagation_origins.is_empty() {
+                return;
+            }
+            let allowed = inner
+                .propagation_origins
+                .iter()
+                .any(|origin| same_origin(origin, uri));
+            global::get_text_map_propagator(|propagator| {
+                for field in propagator.fields() {
+                    headers.remove(field);
+                }
+                if allowed && let Some(context) = &request_span.context {
+                    propagator.inject_context(context, &mut HeaderInjector(headers));
+                }
+            });
         }
 
         pub(crate) fn finish_request_span_success(
             &self,
-            mut request_span: OtelRequestSpan,
+            request_span: OtelRequestSpan,
             status: u16,
         ) {
-            let Some(span) = request_span.span.as_mut() else {
+            let Some(context) = request_span.context.as_ref() else {
                 return;
             };
+            let span = context.span();
             span.set_attribute(KeyValue::new(
                 "http.response.status_code",
                 i64::from(status),
             ));
-            if let Some(mut span) = request_span.span.take() {
-                span.end();
-            }
+            span.end();
         }
 
         pub(crate) fn finish_request_span_error(
             &self,
-            mut request_span: OtelRequestSpan,
+            request_span: OtelRequestSpan,
             error: &Error,
         ) {
-            let Some(span) = request_span.span.as_mut() else {
+            let Some(context) = request_span.context.as_ref() else {
                 return;
             };
+            let span = context.span();
             for attribute in error_span_attributes(error) {
                 span.set_attribute(attribute);
             }
             span.set_status(error_span_status(error));
-            if let Some(mut span) = request_span.span.take() {
-                span.end();
-            }
+            span.end();
         }
 
-        pub(crate) fn finish_request_span_canceled(&self, mut request_span: OtelRequestSpan) {
-            let Some(span) = request_span.span.as_mut() else {
+        pub(crate) fn finish_request_span_canceled(&self, request_span: OtelRequestSpan) {
+            let Some(context) = request_span.context.as_ref() else {
                 return;
             };
+            let span = context.span();
             span.set_attribute(KeyValue::new("reqx.request.canceled", true));
-            if let Some(mut span) = request_span.span.take() {
-                span.end();
+            span.end();
+        }
+    }
+
+    struct HeaderInjector<'a>(&'a mut HeaderMap);
+
+    impl Injector for HeaderInjector<'_> {
+        fn set(&mut self, key: &str, value: String) {
+            // Propagators must emit valid HTTP fields. Never log rejected values.
+            if let (Ok(name), Ok(mut value)) = (
+                HeaderName::from_bytes(key.as_bytes()),
+                HeaderValue::from_str(&value),
+            ) {
+                value.set_sensitive(true);
+                self.0.insert(name, value);
             }
         }
     }
@@ -391,7 +435,7 @@ mod enabled {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use http::Method;
+    use http::{HeaderMap, Method, Uri};
 
     use crate::core::error::Error;
     use crate::core::extensions::OtelPathNormalizer;
@@ -403,9 +447,10 @@ mod enabled {
     pub(crate) struct OtelRequestSpan;
 
     impl OtelTelemetry {
-        pub(crate) fn try_enabled_with_path_normalizer(
+        pub(crate) fn try_enabled(
             _client_name: impl Into<String>,
             _path_normalizer: Arc<dyn OtelPathNormalizer>,
+            _propagation_origins: Vec<Uri>,
         ) -> crate::Result<Self> {
             Err(Error::FeatureUnavailable {
                 feature: "otel",
@@ -436,6 +481,14 @@ mod enabled {
             _stream: bool,
         ) -> OtelRequestSpan {
             OtelRequestSpan
+        }
+
+        pub(crate) fn inject_context(
+            &self,
+            _request_span: &OtelRequestSpan,
+            _uri: &Uri,
+            _headers: &mut HeaderMap,
+        ) {
         }
 
         pub(crate) fn finish_request_span_success(

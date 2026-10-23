@@ -978,51 +978,54 @@ fn blocking_interceptor_cannot_introduce_ambiguous_content_length() {
 }
 
 #[test]
-fn blocking_client_name_sets_default_user_agent_and_request_header_can_override() {
+fn blocking_client_name_is_internal_and_user_agent_is_explicit() {
     support::install_crypto_provider();
-    let server = MockServer::start(vec![
-        MockResponse::new(
-            200,
-            vec![("Content-Type", "application/json")],
-            br#"{"ok":true}"#.to_vec(),
-        ),
-        MockResponse::new(
-            200,
-            vec![("Content-Type", "application/json")],
-            br#"{"ok":true}"#.to_vec(),
-        ),
-    ]);
-
-    let client = Client::builder(server.base_url.clone())
-        .client_name("reqx-test/1.0")
-        .request_timeout(Duration::from_secs(1))
-        .retry_policy(RetryPolicy::disabled())
+    let server = MockServer::start(
+        (0..5)
+            .map(|_| MockResponse::new(200, Vec::<(String, String)>::new(), b"ok".to_vec()))
+            .collect(),
+    );
+    let default = Client::builder(server.base_url.clone())
         .build()
-        .expect("client should build");
-
-    let body: Value = client
-        .get("/default-user-agent")
-        .send_json()
-        .expect("request should succeed");
-    assert_eq!(body["ok"], true);
-
-    let body: Value = client
-        .get("/override-user-agent")
+        .expect("default client");
+    let named = Client::builder(server.base_url.clone())
+        .client_name("内部观测名称")
+        .build()
+        .expect("internal Unicode name");
+    let explicit = Client::builder(server.base_url.clone())
+        .default_header(USER_AGENT, HeaderValue::from_static("business-sdk/1.0"))
+        .build()
+        .expect("explicit UA client");
+    default.get("/default").send().expect("default request");
+    named.get("/named").send().expect("named request");
+    named
+        .get("/explicit-request")
         .header(USER_AGENT, HeaderValue::from_static("override-sdk/2.0"))
-        .send_json()
-        .expect("request should succeed");
-    assert_eq!(body["ok"], true);
-
+        .send()
+        .expect("explicit request UA");
+    explicit
+        .get("/explicit-client")
+        .send()
+        .expect("explicit default UA");
+    explicit
+        .get("/override-client")
+        .header(USER_AGENT, HeaderValue::from_static("override-sdk/2.0"))
+        .send()
+        .expect("override client UA");
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(
-        requests[0].headers.get("user-agent").map(String::as_str),
-        Some("reqx-test/1.0")
-    );
-    assert_eq!(
-        requests[1].headers.get("user-agent").map(String::as_str),
-        Some("override-sdk/2.0")
-    );
+    assert_eq!(requests.len(), 5);
+    for (request, expected) in requests.iter().zip([
+        None,
+        None,
+        Some("override-sdk/2.0"),
+        Some("business-sdk/1.0"),
+        Some("override-sdk/2.0"),
+    ]) {
+        assert_eq!(
+            request.headers.get("user-agent").map(String::as_str),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -2288,7 +2291,7 @@ fn blocking_build_rejects_invalid_client_name() {
             message,
         } => {
             assert_eq!(client_name_len, "bad\r\nuser-agent".len());
-            assert_eq!(message, "client_name must be a valid HTTP header value");
+            assert_eq!(message, "client_name must not contain control characters");
         }
         other => panic!("unexpected error: {other}"),
     }
@@ -4815,50 +4818,64 @@ impl Interceptor for BlockingHeaderInterceptor {
     }
 }
 
-struct BlockingIdempotencyKeyRemovingInterceptor;
+struct BlockingIdempotencyKeyRemovingInterceptor(Option<&'static str>);
 
 impl Interceptor for BlockingIdempotencyKeyRemovingInterceptor {
     fn on_request(&self, _context: &RequestContext, headers: &mut http::HeaderMap) {
-        headers.remove("idempotency-key");
+        if let Some(value) = self.0 {
+            headers.insert("idempotency-key", HeaderValue::from_static(value));
+        } else {
+            headers.remove("idempotency-key");
+        }
     }
 }
 
 #[test]
-fn blocking_interceptor_cannot_leave_post_retryable_after_removing_idempotency_key() {
+fn blocking_interceptor_cannot_leave_post_retryable_after_invalidating_idempotency_key() {
     support::install_crypto_provider();
-    let server = MockServer::start(vec![MockResponse::new(
-        503,
-        Vec::<(String, String)>::new(),
-        b"busy".to_vec(),
-    )]);
-    let client = Client::builder(server.base_url.clone())
-        .request_timeout(Duration::from_secs(1))
-        .retry_policy(
-            RetryPolicy::standard()
-                .max_attempts(2)
-                .base_backoff(Duration::from_millis(1))
-                .max_backoff(Duration::from_millis(1))
-                .jitter_ratio(0.0),
-        )
-        .interceptor(Arc::new(BlockingIdempotencyKeyRemovingInterceptor))
-        .build()
-        .expect("client should build");
+    for replacement in [None, Some(""), Some(" \t ")] {
+        let server = MockServer::start(vec![MockResponse::new(
+            503,
+            Vec::<(String, String)>::new(),
+            b"busy".to_vec(),
+        )]);
+        let client = Client::builder(server.base_url.clone())
+            .request_timeout(Duration::from_secs(1))
+            .retry_policy(
+                RetryPolicy::standard()
+                    .max_attempts(2)
+                    .base_backoff(Duration::from_millis(1))
+                    .max_backoff(Duration::from_millis(1))
+                    .jitter_ratio(0.0),
+            )
+            .interceptor(Arc::new(BlockingIdempotencyKeyRemovingInterceptor(
+                replacement,
+            )))
+            .build()
+            .expect("client should build");
 
-    let error = client
-        .post("/v1/items")
-        .idempotency_key("item-001")
-        .expect("set idempotency key")
-        .body("payload")
-        .send()
-        .expect_err("POST should not retry after its idempotency key is removed");
+        let error = client
+            .post("/v1/items")
+            .idempotency_key("item-001")
+            .expect("set idempotency key")
+            .body("payload")
+            .send()
+            .expect_err("POST should not retry after its idempotency key is removed");
 
-    match error {
-        Error::HttpStatus { status, .. } => assert_eq!(status, 503),
-        other => panic!("unexpected error: {other}"),
+        match error {
+            Error::HttpStatus { status, .. } => assert_eq!(status, 503),
+            other => panic!("unexpected error: {other}"),
+        }
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("idempotency-key")
+                .map(String::as_str),
+            replacement.map(str::trim)
+        );
     }
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    assert!(!requests[0].headers.contains_key("idempotency-key"));
 }
 
 #[test]
@@ -5159,5 +5176,43 @@ fn buffered_and_streamed_responses_share_bounded_content_decoding() {
                 assert!(!response.headers().contains_key("content-length"));
             }
         }
+    }
+}
+
+#[test]
+fn blocking_blank_keys_and_nonreplayable_bodies_do_not_enable_post_retries() {
+    support::install_crypto_provider();
+    let client = Client::builder("http://127.0.0.1:1")
+        .build()
+        .expect("client");
+    for key in ["", " ", "\t", " \t "] {
+        assert!(matches!(
+            client.post("/").idempotency_key(key),
+            Err(Error::InvalidIdempotencyKey)
+        ));
+    }
+    for key in ["", " \t ", "stream-operation"] {
+        let server = MockServer::start(vec![MockResponse::new(
+            503,
+            Vec::<(String, String)>::new(),
+            b"busy".to_vec(),
+        )]);
+        let client = Client::builder(server.base_url.clone())
+            .retry_policy(RetryPolicy::standard().max_attempts(2))
+            .default_status_policy(StatusPolicy::Response)
+            .build()
+            .expect("client");
+        let request = client
+            .post("/mutate")
+            .try_header("idempotency-key", key)
+            .expect("HTTP header");
+        let request = if key == "stream-operation" {
+            request.body_reader(Cursor::new(b"payload".to_vec()))
+        } else {
+            request.body("payload")
+        };
+        let response = request.send().expect("return non-success response");
+        assert_eq!(response.status().as_u16(), 503);
+        assert_eq!(server.requests().len(), 1);
     }
 }

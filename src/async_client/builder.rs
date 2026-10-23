@@ -174,9 +174,10 @@ impl ClientBuilder {
         }
 
         let otel = if self.otel_enabled {
-            OtelTelemetry::try_enabled_with_path_normalizer(
+            OtelTelemetry::try_enabled(
                 self.client_name.clone(),
                 self.otel_path_normalizer,
+                self.otel_propagation_origins,
             )?
         } else {
             OtelTelemetry::disabled()

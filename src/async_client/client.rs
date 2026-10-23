@@ -22,7 +22,7 @@ use crate::core::execution::{
     RetryRequestInput, RetrySchedule, TransportFailurePlan, prepare_retry_request_input,
     server_throttle_delay,
 };
-use crate::core::metrics::MetricsSnapshot;
+use crate::core::metrics::{MetricsSnapshot, PendingRequest};
 use crate::core::policy::{RequestContext, StatusPolicy};
 use crate::core::proxy::should_bypass_proxy_uri;
 use crate::core::request_builder::RequestExecutionOverrides;
@@ -671,6 +671,7 @@ impl Client {
                 ResponseMode::Buffered,
                 None,
                 request_started_at,
+                &completion,
             )
             .await
             .and_then(|response| match response {
@@ -739,6 +740,7 @@ impl Client {
                 ResponseMode::Stream,
                 global_permit,
                 request_started_at,
+                &completion,
             )
             .await
         {
@@ -766,6 +768,7 @@ impl Client {
         response_mode: ResponseMode,
         stream_global_permit: Option<OwnedSemaphorePermit>,
         request_started_at: Instant,
+        completion: &PendingRequest,
     ) -> Result<RetryResponse, Error> {
         let (mut execution, mut body) = RequestExecutionState::from_request(
             input,
@@ -864,6 +867,7 @@ impl Client {
             attempts.set_adaptive(adaptive_attempt);
             let mut attempt_headers = execution.current_headers().clone();
             self.run_request_interceptors(&context, &mut attempt_headers);
+            completion.inject_context(execution.current_uri(), &mut attempt_headers);
             execution
                 .tighten_retry_eligibility(&attempt_headers, self.inner.retry_eligibility.as_ref());
             context = execution.context();

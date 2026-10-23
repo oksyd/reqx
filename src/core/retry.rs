@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 
 use crate::IDEMPOTENCY_KEY_HEADER;
 use crate::core::error::{Error, TimeoutPhase, TransportErrorKind};
@@ -130,7 +130,8 @@ pub trait RetryEligibility: Send + Sync {
 /// Retry eligibility that only allows idempotent methods or explicit idempotency keys.
 ///
 /// This is the default. Accepts GET, HEAD, PUT, DELETE, OPTIONS, TRACE, or any
-/// request carrying `Idempotency-Key`. Body replayability is checked separately;
+/// request carrying a non-empty `Idempotency-Key` (spaces and horizontal tabs
+/// alone do not count). Body replayability is checked separately;
 /// the application is responsible for the server's idempotency behavior.
 pub struct StrictRetryEligibility;
 
@@ -512,7 +513,26 @@ fn default_retryable_timeout_phases() -> BTreeSet<TimeoutPhase> {
 }
 
 pub(crate) fn request_supports_retry(method: &Method, headers: &HeaderMap) -> bool {
-    is_method_idempotent(method) || headers.get(IDEMPOTENCY_KEY_HEADER).is_some()
+    is_method_idempotent(method)
+        || headers
+            .get(IDEMPOTENCY_KEY_HEADER)
+            .is_some_and(valid_idempotency_key)
+}
+
+pub(crate) fn valid_idempotency_key(value: &HeaderValue) -> bool {
+    value
+        .as_bytes()
+        .iter()
+        .any(|byte| !matches!(byte, b' ' | b'\t'))
+}
+
+#[cfg(any(feature = "_async", feature = "_blocking"))]
+pub(crate) fn parse_idempotency_key(key: &str) -> crate::Result<HeaderValue> {
+    let value = crate::core::util::parse_header_value(IDEMPOTENCY_KEY_HEADER, key)?;
+    if !valid_idempotency_key(&value) {
+        return Err(Error::InvalidIdempotencyKey);
+    }
+    Ok(value)
 }
 
 fn is_method_idempotent(method: &Method) -> bool {

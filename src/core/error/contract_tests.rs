@@ -132,9 +132,62 @@ fn error_safe_request_accessors_return_method_uri_and_path() {
 }
 
 #[test]
+fn json_error_formatting_keeps_response_values_in_explicit_diagnostics_only() {
+    #[derive(Debug)]
+    struct RejectString;
+
+    impl<'de> serde::Deserialize<'de> for RejectString {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+            Err(serde::de::Error::custom(format!(
+                "rejected response value: {value}"
+            )))
+        }
+    }
+
+    let json = "\"DEMO_PRIVATE_RESPONSE_VALUE\"";
+    let errors = [
+        serde_json::from_str::<u64>(json).expect_err("type mismatch"),
+        serde_json::from_str::<RejectString>(json).expect_err("custom deserializer"),
+    ];
+    for source in errors {
+        assert!(source.to_string().contains("DEMO_PRIVATE_RESPONSE_VALUE"));
+        let location = format!("line={}, column={}", source.line(), source.column());
+        let error = Error::DeserializeJson {
+            source,
+            body: json.to_owned(),
+        };
+        assert_eq!(error.code(), ErrorCode::DeserializeJson);
+        for formatted in [
+            error.to_string(),
+            format!("{error:?}"),
+            format!("{error:#?}"),
+        ] {
+            assert!(!formatted.contains("DEMO_PRIVATE_RESPONSE_VALUE"));
+            assert!(formatted.contains("deserialize_json"));
+            assert!(formatted.contains("category=Data"));
+            assert!(formatted.contains(&location));
+        }
+        assert!(
+            std::error::Error::source(&error)
+                .expect("original source")
+                .to_string()
+                .contains("DEMO_PRIVATE_RESPONSE_VALUE")
+        );
+        match error {
+            Error::DeserializeJson { source, body } => {
+                assert_eq!(source.classify(), serde_json::error::Category::Data);
+                assert_eq!(body, json);
+            }
+            _ => panic!("expected JSON error"),
+        }
+    }
+}
+
+#[test]
 fn error_code_contract_table_is_stable() {
     let codes = ErrorCode::all();
-    assert_eq!(codes.len(), 40);
+    assert_eq!(codes.len(), 41);
 
     let names: Vec<&str> = codes.iter().map(|code| code.as_str()).collect();
     assert_eq!(
@@ -168,6 +221,7 @@ fn error_code_contract_table_is_stable() {
             "decode_text",
             "invalid_header_name",
             "invalid_header_value",
+            "invalid_idempotency_key",
             "decode_content_encoding",
             "concurrency_limit_closed",
             "tls_backend_unavailable",
@@ -240,7 +294,7 @@ fn error_code_maps_invalid_timeout_config_variant() {
 fn error_code_maps_invalid_client_name_config_variant() {
     let error = Error::InvalidClientNameConfig {
         client_name_len: 4,
-        message: "client_name must be a valid HTTP header value",
+        message: "client_name must not contain control characters",
     };
     assert_eq!(error.code(), ErrorCode::InvalidClientNameConfig);
     assert_eq!(error.code().as_str(), "invalid_client_name_config");
