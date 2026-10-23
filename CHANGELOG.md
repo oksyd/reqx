@@ -1,3 +1,13 @@
+## [0.2.14] - 2026-10-23
+
+### 🚀 Features
+
+- Harden client defaults and add opt-in OTel propagation
+## [0.2.13] - 2026-10-20
+
+### ⚙️ Miscellaneous Tasks
+
+- Release reqx version 0.2.13
 ## [0.2.12] - 2026-10-20
 
 ### ⚙️ Miscellaneous Tasks
