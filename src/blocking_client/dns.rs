@@ -79,6 +79,7 @@ mod tests {
                     NextTimeout {
                         after: std::time::Duration::from_secs(1).into(),
                         reason: ureq::Timeout::Resolve,
+                        ..NextTimeout::default()
                     },
                 )
                 .expect("override resolution");

@@ -14,59 +14,6 @@ use crate::IDEMPOTENCY_KEY_HEADER;
 use crate::async_client::Client;
 use crate::async_client::body::{RequestBody, stream_req_body};
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use crate::core::policy::{RedirectPolicy, StatusPolicy};
 use crate::core::request_builder::RequestExecutionOverrides;
 use crate::core::retry::{RetryPolicy, parse_idempotency_key};
