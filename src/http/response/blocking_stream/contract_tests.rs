@@ -1,10 +1,18 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::BlockingResponseStreamContext;
 
 #[cfg(feature = "_blocking")]
 #[test]
 fn blocking_response_stream_debug_omits_raw_uri_query() {
+    let completion = crate::core::metrics::ClientMetrics::default()
+        .pending_request(
+            &http::Method::GET,
+            "https://api.example.com/v1/items",
+            true,
+            Instant::now(),
+        )
+        .into_stream(200);
     let stream = crate::http::response::BlockingResponseStream::new(
         http::StatusCode::OK,
         http::HeaderMap::new(),
@@ -17,7 +25,7 @@ fn blocking_response_stream_debug_omits_raw_uri_query() {
             total_timeout_ms: None,
             deadline_at: None,
             deadline_slack: Duration::from_millis(10),
-            lifecycle: crate::core::execution::lifecycle::StreamLifecycle::default(),
+            lifecycle: crate::core::execution::lifecycle::StreamLifecycle::new(completion, None),
             global_permit: None,
             host_permit: None,
         },

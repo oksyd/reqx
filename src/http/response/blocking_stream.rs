@@ -15,7 +15,6 @@ use crate::core::error::{Error, TimeoutPhase};
 use crate::core::util::{duration_from_millis_saturating, saturating_u64_to_usize};
 
 use crate::core::execution::lifecycle::StreamLifecycle;
-use crate::core::metrics::StreamCompletion;
 
 use super::{Response, deadline_elapsed, deadline_limits_wait, deadline_within_slack};
 
@@ -155,10 +154,6 @@ impl BlockingResponseStream {
             _global_permit: global_permit,
             _host_permit: host_permit,
         }
-    }
-
-    pub(crate) fn attach_completion(&mut self, completion: StreamCompletion) {
-        self.lifecycle.attach_completion(completion);
     }
 
     /// Returns the HTTP status code.

@@ -19,7 +19,6 @@ use crate::core::util::{duration_from_millis_saturating, saturating_u64_to_usize
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::core::execution::lifecycle::StreamLifecycle;
-use crate::core::metrics::StreamCompletion;
 
 use super::{Response, deadline_elapsed, deadline_limits_wait, deadline_within_slack};
 
@@ -81,10 +80,6 @@ impl StreamBody {
             _global_permit: global_permit,
             _host_permit: host_permit,
         }
-    }
-
-    fn attach_completion(&mut self, completion: StreamCompletion) {
-        self.lifecycle.attach_completion(completion);
     }
 
     fn method(&self) -> &http::Method {
@@ -497,10 +492,6 @@ impl ResponseStream {
             uri_raw,
             body: StreamBody::new(body, context),
         }
-    }
-
-    pub(crate) fn attach_completion(&mut self, completion: StreamCompletion) {
-        self.body.attach_completion(completion);
     }
 
     /// Returns the HTTP status code.

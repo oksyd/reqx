@@ -270,21 +270,10 @@ pub(crate) fn append_query(mut path: String, query: &str) -> String {
 
 pub(crate) fn join_base_path(base_url: &str, path: &str) -> String {
     let base = base_url.trim_end_matches('/');
-    if let Some(suffix) = path.strip_prefix('?') {
-        return if base.is_empty() {
-            format!("?{suffix}")
-        } else {
-            format!("{base}?{suffix}")
-        };
+    if path.starts_with(['?', '#']) {
+        return format!("{base}{path}");
     }
-    if let Some(suffix) = path.strip_prefix('#') {
-        return if base.is_empty() {
-            format!("#{suffix}")
-        } else {
-            format!("{base}#{suffix}")
-        };
-    }
-    let relative = path.strip_prefix('/').unwrap_or(path);
+    let relative = path.trim_prefix('/');
     match (base.is_empty(), relative.is_empty()) {
         (true, true) => String::new(),
         (true, false) => relative.to_owned(),

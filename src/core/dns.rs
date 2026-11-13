@@ -54,10 +54,7 @@ fn normalize_domain(domain: &str) -> Option<String> {
     let url::Host::Domain(ascii) = url::Host::parse(domain).ok()? else {
         return None;
     };
-    let normalized = ascii
-        .strip_suffix('.')
-        .unwrap_or(&ascii)
-        .to_ascii_lowercase();
+    let normalized = ascii.trim_suffix('.').to_ascii_lowercase();
     if normalized.is_empty() || normalized.len() > 253 {
         return None;
     }

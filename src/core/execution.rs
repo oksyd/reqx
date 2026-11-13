@@ -11,6 +11,8 @@ use crate::core::error::{Error, TimeoutPhase, TransportErrorKind};
 #[cfg(any(feature = "_async", feature = "_blocking"))]
 use crate::core::execution::lifecycle::{StreamLifecycle, StreamOutcomeHooks};
 use crate::core::extensions::{BackoffSource, Clock, EndpointSelector};
+#[cfg(any(feature = "_async", feature = "_blocking"))]
+use crate::core::metrics::StreamCompletion;
 use crate::core::policy::{RedirectPolicy, RequestContext, StatusPolicy};
 use crate::core::request_body::RequestBody;
 use crate::core::request_builder::{RequestExecutionOptions, RequestExecutionOverrides};
@@ -90,22 +92,6 @@ pub(crate) fn prepare_retry_request_input<Body: Default>(
         body: body.unwrap_or_default(),
         execution_options,
     })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResponseMode {
-    Buffered,
-    Stream,
-}
-
-impl ResponseMode {
-    pub(crate) const fn is_buffered(self) -> bool {
-        matches!(self, Self::Buffered)
-    }
-
-    pub(crate) const fn is_stream(self) -> bool {
-        matches!(self, Self::Stream)
-    }
 }
 
 pub(crate) struct RequestExecutionState {
@@ -196,6 +182,33 @@ impl RequestExecutionState {
 
     pub(crate) fn current_headers(&self) -> &HeaderMap {
         &self.current_headers
+    }
+
+    #[cfg(any(feature = "_async", feature = "_blocking"))]
+    pub(crate) fn prepare_attempt_headers(
+        &mut self,
+        body_length: Option<usize>,
+        interceptors: &[Arc<dyn crate::core::policy::Interceptor>],
+        completion: &crate::core::metrics::PendingRequest,
+        retry_eligibility: &dyn RetryEligibility,
+    ) -> crate::Result<HeaderMap> {
+        let mut headers = self.current_headers().clone();
+        let context = self.context();
+        for interceptor in interceptors {
+            interceptor.on_request(&context, &mut headers);
+        }
+        completion.inject_context(self.current_uri(), &mut headers);
+        self.tighten_retry_eligibility(&headers, retry_eligibility);
+        crate::core::util::validate_request_framing_headers(
+            &headers,
+            body_length,
+            self.current_method(),
+            self.current_redacted_uri(),
+        )?;
+        crate::core::util::mark_sensitive_headers(&mut headers);
+        // Proxy credentials are installed by the transport only for its proxy hop.
+        headers.remove(http::header::PROXY_AUTHORIZATION);
+        Ok(headers)
     }
 
     pub(crate) fn tighten_retry_eligibility(
@@ -345,27 +358,26 @@ impl RequestExecutionState {
         }
     }
 
-    pub(crate) fn non_success_completion(&self, status: StatusCode) -> RequestCompletion {
+    pub(crate) fn accepts_response_status(&self, status: StatusCode) -> bool {
+        status.is_success() || matches!(self.options.status_policy, StatusPolicy::Response)
+    }
+
+    pub(crate) fn response_completion(&self, status: StatusCode) -> RequestCompletion {
         RequestCompletion::from_response_status(&self.options.retry_policy, status)
     }
 
-    pub(crate) const fn should_return_non_success_response(&self) -> bool {
-        should_return_non_success_response(self.options.status_policy)
-    }
-
-    pub(crate) fn terminal_non_success(
+    pub(crate) fn response_status_error(
         &self,
         status: StatusCode,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> TerminalNonSuccess {
-        terminal_non_success(
+    ) -> Error {
+        http_status_error(
             status,
             &self.current_method,
             &self.current_redacted_uri,
             headers,
-            body,
-            &self.options.retry_policy,
+            truncate_body(body),
         )
     }
 
@@ -628,6 +640,7 @@ impl RequestCompletion {
         self,
         attempts: &mut AttemptGuards<C, A>,
         retry_budget: Option<Arc<RetryBudget>>,
+        completion: StreamCompletion,
     ) -> StreamLifecycle
     where
         C: AttemptOutcome + Send + 'static,
@@ -635,17 +648,20 @@ impl RequestCompletion {
     {
         if matches!(self, Self::Failure) {
             attempts.mark_failure();
-            return StreamLifecycle::default();
+            return StreamLifecycle::new(completion, None);
         }
 
         if retry_budget.is_none() && attempts.is_empty() {
-            return StreamLifecycle::default();
+            return StreamLifecycle::new(completion, None);
         }
 
-        StreamLifecycle::new(Box::new(StreamResilienceHooks {
-            retry_budget,
-            attempts: attempts.take(),
-        }))
+        StreamLifecycle::new(
+            completion,
+            Some(Box::new(StreamResilienceHooks {
+                retry_budget,
+                attempts: attempts.take(),
+            })),
+        )
     }
 }
 
@@ -676,25 +692,6 @@ where
     fn complete_canceled(&mut self) {
         self.retry_budget = None;
         self.attempts.cancel();
-    }
-}
-
-pub(crate) struct TerminalNonSuccess {
-    pub(crate) error: Error,
-    pub(crate) completion: RequestCompletion,
-}
-
-pub(crate) fn terminal_non_success(
-    status: StatusCode,
-    method: &Method,
-    redacted_uri: &str,
-    headers: &HeaderMap,
-    body: &[u8],
-    retry_policy: &RetryPolicy,
-) -> TerminalNonSuccess {
-    TerminalNonSuccess {
-        error: http_status_error(status, method, redacted_uri, headers, truncate_body(body)),
-        completion: RequestCompletion::from_response_status(retry_policy, status),
     }
 }
 
@@ -732,10 +729,6 @@ pub(crate) fn status_retry_error(
     http_status_error(status, method, redacted_uri, headers, String::new())
 }
 
-pub(crate) const fn should_return_non_success_response(status_policy: StatusPolicy) -> bool {
-    matches!(status_policy, StatusPolicy::Response)
-}
-
 pub(crate) struct RetryPlan {
     pub(crate) decision: RetryDecision,
     pub(crate) delay: Duration,
@@ -767,8 +760,8 @@ pub(crate) enum TransportFailurePlan {
     },
 }
 
-pub(crate) enum BodyReadOutcome {
-    Body(Bytes),
+pub(crate) enum BodyReadOutcome<T = Bytes> {
+    Body(T),
     Retry(Duration),
 }
 
@@ -1775,7 +1768,16 @@ mod tests {
             http::StatusCode::SERVICE_UNAVAILABLE,
         );
 
-        let lifecycle = completion.into_stream_lifecycle(&mut attempts, None);
+        let metrics = crate::core::metrics::ClientMetrics::default();
+        let stream_completion = metrics
+            .pending_request(
+                &http::Method::GET,
+                "https://example.test/",
+                true,
+                Instant::now(),
+            )
+            .into_stream(503);
+        let lifecycle = completion.into_stream_lifecycle(&mut attempts, None, stream_completion);
 
         drop(lifecycle);
         assert!(attempts.is_empty());
@@ -1797,7 +1799,7 @@ mod tests {
             http::StatusCode::NOT_FOUND,
             http::StatusCode::SERVICE_UNAVAILABLE,
         ] {
-            for outcome in ["success", "failure", "cancel"] {
+            for outcome in ["success", "failure", "cancel", "drop"] {
                 let events = Arc::new(Mutex::new(Vec::new()));
                 let mut attempts = super::AttemptGuards::new(
                     Some(TestAttempt::new("circuit", &events)),
@@ -1815,32 +1817,39 @@ mod tests {
                     &RetryPolicy::standard(),
                     status,
                 )
-                .into_stream_lifecycle(&mut attempts, Some(Arc::clone(&budget)));
-                lifecycle.attach_completion(metrics.stream_completion(
-                    None,
-                    Instant::now(),
-                    status.as_u16(),
-                    metrics.enter_in_flight(),
-                ));
+                .into_stream_lifecycle(
+                    &mut attempts,
+                    Some(Arc::clone(&budget)),
+                    metrics.stream_completion(
+                        None,
+                        Instant::now(),
+                        status.as_u16(),
+                        metrics.enter_in_flight(),
+                    ),
+                );
 
                 assert!(attempts.is_empty());
                 assert!(!budget.try_consume_retry());
                 assert_eq!(metrics.snapshot().requests.in_flight, 1);
-                let stream = &mut lifecycle;
-                match outcome {
-                    "success" => stream.complete_success(),
-                    "failure" => stream.complete_error(&Error::InvalidUri {
-                        uri: "invalid".to_owned(),
-                    }),
-                    _ => stream.complete_canceled(),
+                if outcome != "drop" {
+                    match outcome {
+                        "success" => lifecycle.complete_success(),
+                        "failure" => lifecycle.complete_error(&Error::InvalidUri {
+                            uri: "invalid".to_owned(),
+                        }),
+                        _ => lifecycle.complete_canceled(),
+                    }
+                    lifecycle.complete_success();
                 }
-                stream.complete_success();
                 drop(lifecycle);
 
                 let snapshot = metrics.snapshot();
                 assert_eq!(snapshot.requests.succeeded, u64::from(outcome == "success"));
                 assert_eq!(snapshot.requests.failed, u64::from(outcome == "failure"));
-                assert_eq!(snapshot.requests.canceled, u64::from(outcome == "cancel"));
+                assert_eq!(
+                    snapshot.requests.canceled,
+                    u64::from(matches!(outcome, "cancel" | "drop"))
+                );
                 assert_eq!(snapshot.requests.in_flight, 0);
                 assert_eq!(snapshot.latency.samples, 1);
                 let retryable_status = status == http::StatusCode::SERVICE_UNAVAILABLE;
@@ -1849,7 +1858,13 @@ mod tests {
                     !retryable_status && outcome == "success"
                 );
                 assert!(!budget.try_consume_retry());
-                let attempt_outcome = if retryable_status { "failure" } else { outcome };
+                let attempt_outcome = if retryable_status {
+                    "failure"
+                } else if outcome == "drop" {
+                    "cancel"
+                } else {
+                    outcome
+                };
                 assert_eq!(
                     *events.lock().expect("lock events"),
                     vec![

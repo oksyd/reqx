@@ -20,7 +20,7 @@
 //!
 //! # Installation and runtime
 //!
-//! Requires Rust 1.99.1 or newer. The default transport is async and runs inside
+//! Requires Rust 1.100.0 or newer. The default transport is async and runs inside
 //! an application-owned Tokio runtime with I/O and time enabled:
 //!
 //! ```text

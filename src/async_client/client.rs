@@ -14,13 +14,11 @@ use crate::async_client::request::RequestBuilder;
 use crate::core::content_encoding::{
     decode_content_encoded_body_limited, should_decode_content_encoded_body,
 };
-use crate::core::error::{Error, TransportErrorKind, transport_error};
-use crate::core::execution::lifecycle::StreamLifecycle;
+use crate::core::error::Error;
 use crate::core::execution::{
-    AttemptGuards, BodyReadFailure, BodyReadOutcome, BodyReadRetryContext, RequestCompletion,
-    RequestExecutionPreparation, RequestExecutionState, ResponseMode, RetryAttemptState,
-    RetryRequestInput, RetrySchedule, TransportFailurePlan, prepare_retry_request_input,
-    server_throttle_delay,
+    AttemptGuards, BodyReadFailure, BodyReadOutcome, BodyReadRetryContext,
+    RequestExecutionPreparation, RequestExecutionState, RetryAttemptState, RetrySchedule,
+    TransportFailurePlan, prepare_retry_request_input, server_throttle_delay,
 };
 use crate::core::metrics::{MetricsSnapshot, PendingRequest};
 use crate::core::policy::{RequestContext, StatusPolicy};
@@ -29,8 +27,7 @@ use crate::core::request_builder::RequestExecutionOverrides;
 use crate::core::retry::{RetryDecision, RetryReason};
 use crate::core::util::{
     bounded_retry_delay, deadline_exceeded_error, duration_millis_ceil,
-    duration_millis_u64_saturating, mark_sensitive_headers, total_timeout_deadline,
-    validate_request_framing_headers,
+    duration_millis_u64_saturating, total_timeout_deadline,
 };
 use crate::http::response::{Response, ResponseStream, ResponseStreamContext};
 use crate::rate_limit::{
@@ -43,36 +40,20 @@ use super::adaptive::AdaptiveConcurrencyPermit;
 use super::transport::TransportRequestError;
 use super::{Client, ClientBuilder};
 
-enum RetryResponse {
-    Buffered(Response),
-    Stream(Box<ResponseStream>),
-}
-
-fn response_mode_mismatch_error(method: &Method, redacted_uri: &str, expected_mode: &str) -> Error {
-    transport_error(
-        TransportErrorKind::Other,
-        method.clone(),
-        redacted_uri.to_owned(),
-        std::io::Error::other(format!(
-            "internal response mode mismatch: expected {expected_mode} response variant"
-        )),
-    )
+/// Keeps the final transport attempt open until its body is consumed or streamed.
+struct AttemptResponse {
+    response: HttpResponse<Incoming>,
+    response_headers: HeaderMap,
+    attempts: AttemptGuards<crate::resilience::CircuitAttempt, AdaptiveConcurrencyPermit>,
+    host_permit: Option<OwnedSemaphorePermit>,
+    transport_timeout: Duration,
+    span: tracing::Span,
+    started: Instant,
 }
 
 fn remove_content_encoding_headers(headers: &mut HeaderMap) {
     headers.remove(CONTENT_ENCODING);
     headers.remove(CONTENT_LENGTH);
-}
-
-struct StreamResponseBuildInput<'a> {
-    status: http::StatusCode,
-    response_headers: HeaderMap,
-    response_body: Incoming,
-    execution: &'a RequestExecutionState,
-    transport_timeout: Duration,
-    stream_lifecycle: StreamLifecycle,
-    stream_global_permit: Option<OwnedSemaphorePermit>,
-    host_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Client {
@@ -128,12 +109,6 @@ impl Client {
     /// Returns the default status policy applied to requests.
     pub fn default_status_policy(&self) -> StatusPolicy {
         self.inner.request_defaults.status_policy
-    }
-
-    fn run_request_interceptors(&self, context: &RequestContext, headers: &mut HeaderMap) {
-        for interceptor in &self.inner.interceptors {
-            interceptor.on_request(context, headers);
-        }
     }
 
     fn should_apply_http_proxy_auth_header(&self, uri: &Uri) -> bool {
@@ -207,22 +182,32 @@ impl Client {
         }
     }
 
-    fn stream_response(&self, input: StreamResponseBuildInput<'_>) -> RetryResponse {
-        let StreamResponseBuildInput {
-            status,
+    fn stream_response(
+        &self,
+        attempt: AttemptResponse,
+        execution: &RequestExecutionState,
+        completion: PendingRequest,
+        global_permit: Option<OwnedSemaphorePermit>,
+    ) -> ResponseStream {
+        let AttemptResponse {
+            response,
             response_headers,
-            response_body,
-            execution,
-            transport_timeout,
-            stream_lifecycle,
-            stream_global_permit,
+            mut attempts,
             host_permit,
-        } = input;
+            transport_timeout,
+            ..
+        } = attempt;
+        let status = response.status();
+        let lifecycle = execution.response_completion(status).into_stream_lifecycle(
+            &mut attempts,
+            self.inner.retry_budget.clone(),
+            completion.into_stream(status.as_u16()),
+        );
         let timing = execution.stream_timing();
-        RetryResponse::Stream(Box::new(ResponseStream::new(
+        ResponseStream::new(
             status,
             response_headers,
-            response_body,
+            response.into_body(),
             ResponseStreamContext {
                 method: execution.current_method().clone(),
                 uri_raw: execution.current_uri().to_string(),
@@ -231,11 +216,11 @@ impl Client {
                 total_timeout_ms: timing.total_timeout_ms,
                 deadline_at: timing.deadline_at,
                 deadline_slack: self.inner.stream_deadline_slack,
-                lifecycle: stream_lifecycle,
-                global_permit: stream_global_permit,
+                lifecycle,
+                global_permit,
                 host_permit,
             },
-        )))
+        )
     }
 
     fn try_consume_retry_budget(&self, method: &Method, uri: &str) -> Result<(), Error> {
@@ -665,23 +650,15 @@ impl Client {
             }
         };
 
+        let (mut execution, mut body) = RequestExecutionState::from_request(
+            request_input,
+            request_started_at,
+            self.inner.retry_eligibility.as_ref(),
+        );
         let result = self
-            .send_request_with_retry_mode(
-                request_input,
-                ResponseMode::Buffered,
-                None,
-                request_started_at,
-                &completion,
-            )
-            .await
-            .and_then(|response| match response {
-                RetryResponse::Buffered(response) => Ok(response),
-                RetryResponse::Stream(_) => Err(response_mode_mismatch_error(
-                    &method,
-                    &redacted_uri_text,
-                    "buffered",
-                )),
-            });
+            .send_buffered_with_retry(&mut execution, &mut body, &completion)
+            .await;
+
         match &result {
             Ok(response) => completion.complete_success(response.status().as_u16()),
             Err(error) => completion.complete_error(error),
@@ -734,27 +711,16 @@ impl Client {
                 return Err(error);
             }
         };
+        let (mut execution, mut body) = RequestExecutionState::from_request(
+            request_input,
+            request_started_at,
+            self.inner.retry_eligibility.as_ref(),
+        );
         match self
-            .send_request_with_retry_mode(
-                request_input,
-                ResponseMode::Stream,
-                global_permit,
-                request_started_at,
-                &completion,
-            )
+            .send_stream_with_retry(&mut execution, &mut body, &completion)
             .await
         {
-            Ok(RetryResponse::Stream(response)) => {
-                let mut response = *response;
-                let completion = completion.into_stream(response.status().as_u16());
-                response.attach_completion(completion);
-                Ok(response)
-            }
-            Ok(RetryResponse::Buffered(_)) => {
-                let error = response_mode_mismatch_error(&method, &redacted_uri_text, "stream");
-                completion.complete_error(&error);
-                Err(error)
-            }
+            Ok(attempt) => Ok(self.stream_response(attempt, &execution, completion, global_permit)),
             Err(error) => {
                 completion.complete_error(&error);
                 Err(error)
@@ -762,24 +728,129 @@ impl Client {
         }
     }
 
-    async fn send_request_with_retry_mode(
+    async fn send_buffered_with_retry(
         &self,
-        input: RetryRequestInput<RequestBody>,
-        response_mode: ResponseMode,
-        stream_global_permit: Option<OwnedSemaphorePermit>,
-        request_started_at: Instant,
+        execution: &mut RequestExecutionState,
+        body: &mut RequestBody,
         completion: &PendingRequest,
-    ) -> Result<RetryResponse, Error> {
-        let (mut execution, mut body) = RequestExecutionState::from_request(
-            input,
-            request_started_at,
-            self.inner.retry_eligibility.as_ref(),
-        );
+    ) -> Result<Response, Error> {
+        loop {
+            let attempt = self
+                .send_response(execution, body, completion, false)
+                .await?;
+            let span = attempt.span.clone();
+            match self.read_attempt_response(attempt, execution).await? {
+                BodyReadOutcome::Body(response) => {
+                    if execution.accepts_response_status(response.status()) {
+                        return Ok(response);
+                    }
+                    return Err(self.reject_response(execution, &response));
+                }
+                BodyReadOutcome::Retry(delay) => {
+                    if !delay.is_zero() {
+                        sleep(delay).instrument(span).await;
+                    }
+                }
+            }
+        }
+    }
 
-        let mut stream_global_permit = stream_global_permit;
+    async fn send_stream_with_retry(
+        &self,
+        execution: &mut RequestExecutionState,
+        body: &mut RequestBody,
+        completion: &PendingRequest,
+    ) -> Result<AttemptResponse, Error> {
+        loop {
+            let attempt = self
+                .send_response(execution, body, completion, true)
+                .await?;
+            if execution.accepts_response_status(attempt.response.status()) {
+                return Ok(attempt);
+            }
+            let span = attempt.span.clone();
+            match self.read_attempt_response(attempt, execution).await? {
+                BodyReadOutcome::Body(response) => {
+                    return Err(self.reject_response(execution, &response));
+                }
+                BodyReadOutcome::Retry(delay) => {
+                    if !delay.is_zero() {
+                        sleep(delay).instrument(span).await;
+                    }
+                }
+            }
+        }
+    }
 
+    fn reject_response(&self, execution: &RequestExecutionState, response: &Response) -> Error {
+        let error =
+            execution.response_status_error(response.status(), response.headers(), response.body());
+        self.run_error_interceptors(&execution.context(), &error);
+        error
+    }
+
+    async fn read_attempt_response(
+        &self,
+        attempt: AttemptResponse,
+        execution: &mut RequestExecutionState,
+    ) -> Result<BodyReadOutcome<Response>, Error> {
+        let AttemptResponse {
+            response,
+            mut response_headers,
+            mut attempts,
+            host_permit,
+            span,
+            started,
+            ..
+        } = attempt;
+        let status = response.status();
+        let context = execution.context();
+        let Some(read_timeout) = execution.phase_timeout() else {
+            let error = execution.deadline_error();
+            attempts.mark_failure();
+            self.run_error_interceptors(&context, &error);
+            return Err(error);
+        };
+
+        let response_body = match attempts.record_failure_on_error(
+            self.read_decoded_response_body_with_retry(
+                response.into_body(),
+                &mut response_headers,
+                status,
+                execution.body_read_retry_context(&context, read_timeout),
+            )
+            .instrument(span.clone())
+            .await,
+        )? {
+            BodyReadOutcome::Body(body) => body,
+            BodyReadOutcome::Retry(retry_delay) => {
+                attempts.mark_failure();
+                drop(host_permit);
+                return Ok(BodyReadOutcome::Retry(retry_delay));
+            }
+        };
+
+        execution
+            .response_completion(status)
+            .record_completed(&mut attempts, self.inner.retry_budget.as_ref());
+        debug!(parent: &span, status = status.as_u16(),
+            elapsed_ms = duration_millis_u64_saturating(started.elapsed()), "response body completed");
+        Ok(BodyReadOutcome::Body(Response::new(
+            status,
+            response_headers,
+            response_body,
+        )))
+    }
+
+    async fn send_response(
+        &self,
+        execution: &mut RequestExecutionState,
+        body: &mut RequestBody,
+        completion: &PendingRequest,
+        stream: bool,
+    ) -> Result<AttemptResponse, Error> {
         while execution.can_attempt() {
-            let span = if response_mode.is_stream() {
+            let span = if stream {
                 info_span!(
                     "reqx.request.stream",
                     client = %self.inner.client_name,
@@ -865,25 +936,21 @@ impl Client {
                 }
             };
             attempts.set_adaptive(adaptive_attempt);
-            let mut attempt_headers = execution.current_headers().clone();
-            self.run_request_interceptors(&context, &mut attempt_headers);
-            completion.inject_context(execution.current_uri(), &mut attempt_headers);
-            execution
-                .tighten_retry_eligibility(&attempt_headers, self.inner.retry_eligibility.as_ref());
-            context = execution.context();
-            if let Err(error) = validate_request_framing_headers(
-                &attempt_headers,
+            let attempt_headers = execution.prepare_attempt_headers(
                 body.known_length(),
-                execution.current_method(),
-                execution.current_redacted_uri(),
-            ) {
-                attempts.cancel();
-                self.run_error_interceptors(&context, &error);
-                return Err(error);
-            }
-            mark_sensitive_headers(&mut attempt_headers);
-            // Never forward hop-by-hop proxy credentials to origin servers.
-            attempt_headers.remove(PROXY_AUTHORIZATION);
+                &self.inner.interceptors,
+                completion,
+                self.inner.retry_eligibility.as_ref(),
+            );
+            context = execution.context();
+            let mut attempt_headers = match attempt_headers {
+                Ok(headers) => headers,
+                Err(error) => {
+                    attempts.cancel();
+                    self.run_error_interceptors(&context, &error);
+                    return Err(error);
+                }
+            };
             self.apply_http_proxy_auth_header(execution.current_uri(), &mut attempt_headers);
             let Some(transport_timeout) = execution.phase_timeout() else {
                 let error = execution.deadline_error();
@@ -906,7 +973,7 @@ impl Client {
             {
                 Ok(response) => response,
                 Err(error) => {
-                    let error = error.into_error(&execution, transport_timeout);
+                    let error = error.into_error(execution, transport_timeout);
                     match execution
                         .transport_failure_plan(&error, self.inner.backoff_source.as_deref())
                     {
@@ -942,7 +1009,7 @@ impl Client {
             };
 
             let status = response.status();
-            let mut response_headers = response.headers().clone();
+            let response_headers = response.headers().clone();
             let redirect_action = match execution.next_redirect_action(status, &response_headers) {
                 Ok(action) => action,
                 Err(error) => {
@@ -957,27 +1024,12 @@ impl Client {
                 let drops_body = execution
                     .apply_redirect(redirect_action, self.inner.retry_eligibility.as_ref());
                 if drops_body {
-                    body = RequestBody::default();
+                    *body = RequestBody::default();
                 }
                 continue;
             }
 
             self.run_response_interceptors(&context, status, &response_headers);
-
-            if response_mode.is_stream() && status.is_success() {
-                let stream_lifecycle = RequestCompletion::Success
-                    .into_stream_lifecycle(&mut attempts, self.inner.retry_budget.clone());
-                return Ok(self.stream_response(StreamResponseBuildInput {
-                    status,
-                    response_headers,
-                    response_body: response.into_body(),
-                    execution: &execution,
-                    transport_timeout,
-                    stream_lifecycle,
-                    stream_global_permit: stream_global_permit.take(),
-                    host_permit,
-                }));
-            }
 
             if !status.is_success() {
                 let server_throttle_fallback_delay =
@@ -990,7 +1042,7 @@ impl Client {
                     server_throttle_fallback_delay,
                 );
                 match attempts.record_failure_for_retry_schedule(self.prepare_status_retry(
-                    &mut execution,
+                    execution,
                     &context,
                     status,
                     &response_headers,
@@ -1008,92 +1060,20 @@ impl Client {
                         // correct success/failure disposition.
                     }
                 }
-                if response_mode.is_stream() && execution.should_return_non_success_response() {
-                    let stream_lifecycle = execution
-                        .non_success_completion(status)
-                        .into_stream_lifecycle(&mut attempts, self.inner.retry_budget.clone());
-                    return Ok(self.stream_response(StreamResponseBuildInput {
-                        status,
-                        response_headers,
-                        response_body: response.into_body(),
-                        execution: &execution,
-                        transport_timeout,
-                        stream_lifecycle,
-                        stream_global_permit: stream_global_permit.take(),
-                        host_permit,
-                    }));
-                }
             }
 
-            let Some(read_timeout) = execution.phase_timeout() else {
-                let error = execution.deadline_error();
-                attempts.mark_failure();
-                self.run_error_interceptors(&context, &error);
-                return Err(error);
-            };
-
-            let response_body = match attempts.record_failure_on_error(
-                self.read_decoded_response_body_with_retry(
-                    response.into_body(),
-                    &mut response_headers,
-                    status,
-                    execution.body_read_retry_context(&context, read_timeout),
-                )
-                .instrument(span.clone())
-                .await,
-            )? {
-                BodyReadOutcome::Body(body) => body,
-                BodyReadOutcome::Retry(retry_delay) => {
-                    attempts.mark_failure();
-                    drop(host_permit);
-                    if !retry_delay.is_zero() {
-                        sleep(retry_delay).instrument(span.clone()).await;
-                    }
-                    continue;
-                }
-            };
-
-            if response_mode.is_buffered() {
-                debug!(
-                    parent: &span,
-                    status = status.as_u16(),
-                    elapsed_ms = duration_millis_u64_saturating(started.elapsed()),
-                    "request completed"
-                );
-            }
-
-            if !status.is_success() {
-                if execution.should_return_non_success_response() && response_mode.is_buffered() {
-                    let completion = execution.non_success_completion(status);
-                    completion.record_completed(&mut attempts, self.inner.retry_budget.as_ref());
-                    return Ok(RetryResponse::Buffered(Response::new(
-                        status,
-                        response_headers,
-                        response_body,
-                    )));
-                }
-
-                let terminal =
-                    execution.terminal_non_success(status, &response_headers, &response_body);
-                terminal
-                    .completion
-                    .record_completed(&mut attempts, self.inner.retry_budget.as_ref());
-                self.run_error_interceptors(&context, &terminal.error);
-                return Err(terminal.error);
-            }
-
-            RequestCompletion::Success
-                .record_completed(&mut attempts, self.inner.retry_budget.as_ref());
-            return Ok(RetryResponse::Buffered(Response::new(
-                status,
+            return Ok(AttemptResponse {
+                response,
                 response_headers,
-                response_body,
-            )));
+                attempts,
+                host_permit,
+                transport_timeout,
+                span,
+                started,
+            });
         }
-
         let error = execution.deadline_error();
-        let context = execution.context();
-        self.run_error_interceptors(&context, &error);
+        self.run_error_interceptors(&execution.context(), &error);
         Err(error)
     }
 }

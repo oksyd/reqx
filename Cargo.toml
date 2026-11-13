@@ -2,7 +2,7 @@
 name = "reqx"
 version = "0.2.15"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.100.0"
 description = "Rust HTTP transport client for API SDK libraries with retry, timeout, idempotency, proxy, and pluggable TLS backends"
 license = "MIT"
 documentation = "https://docs.rs/reqx"
@@ -21,11 +21,14 @@ include = [
 [lints.rust]
 unsafe_code = "forbid"
 
+[lints.cargo]
+unused_dependencies = "deny"
+
 [features]
 default = ["async-tls-rustls-ring", "compression-gzip"]
 
 # Internal transport mode switches (downstream crates should enable concrete TLS combos below).
-_async = ["dep:tokio", "dep:tokio-util", "dep:futures-core", "dep:futures-util", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tower-service"]
+_async = ["dep:tokio", "dep:tokio-util", "dep:futures-core", "dep:futures-util", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tower-service", "dep:tracing"]
 _blocking = ["dep:ureq"]
 
 # Optional response decoding capabilities.
@@ -75,10 +78,10 @@ rustls-graviola = { version = "0.4.0", default-features = false, optional = true
 rustls-native-certs = { version = "0.8.5", optional = true }
 hyper-tls = { version = "0.6.0", default-features = false, optional = true }
 native-tls = { version = "0.2.18", optional = true }
-webpki-root-certs = { version = "1.0.11", optional = true }
-webpki-roots = { version = "1.0.11", optional = true }
+webpki-root-certs = { version = "1.0.12", optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
 
-ureq = { version = "3.5.1", default-features = false, optional = true }
+ureq = { version = "3.5.2", default-features = false, optional = true }
 
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
@@ -88,11 +91,11 @@ sha2 = { version = "0.11.1", default-features = false, optional = true }
 
 brotli = { version = "9.1.1", default-features = false, features = ["std"], optional = true }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
-zstd = { version = "0.14.3", default-features = false, optional = true }
+zstd = { version = "0.14.4", default-features = false, optional = true }
 
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 rand = { version = "0.10.3", default-features = false, features = ["thread_rng"] }
-tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"], optional = true }
 
 [dev-dependencies]

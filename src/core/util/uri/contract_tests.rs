@@ -26,6 +26,11 @@ fn join_base_path_preserves_extra_leading_slashes() {
 
 #[test]
 fn join_base_path_keeps_query_and_fragment_on_base_resource() {
+    for base in ["", "/", "///"] {
+        for path in ["?", "#", "?page=1", "#section", "?page=1#section"] {
+            assert_eq!(join_base_path(base, path), path);
+        }
+    }
     assert_eq!(
         join_base_path("https://api.example.com/v1/", "?page=1"),
         "https://api.example.com/v1?page=1"

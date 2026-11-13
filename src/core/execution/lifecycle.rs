@@ -3,6 +3,8 @@
 //! A stream records exactly one terminal outcome. Dropping an unfinished stream
 //! records cancellation; transport-specific stream bodies retain ownership of
 //! their I/O resources and concurrency permits.
+//! Completion accounting is required at construction. Taking the active state
+//! consumes both accounting and resilience hooks before any terminal callback.
 
 use crate::core::error::Error;
 use crate::core::metrics::StreamCompletion;
@@ -15,62 +17,49 @@ pub(crate) trait StreamOutcomeHooks {
     fn complete_canceled(&mut self);
 }
 
-#[derive(Default)]
 pub(crate) struct StreamLifecycle {
-    completion: Option<StreamCompletion>,
+    active: Option<ActiveStream>,
+}
+
+struct ActiveStream {
+    completion: StreamCompletion,
     hooks: Option<Box<dyn StreamOutcomeHooks + Send>>,
-    completed: bool,
 }
 
 impl StreamLifecycle {
-    pub(crate) fn new(hooks: Box<dyn StreamOutcomeHooks + Send>) -> Self {
+    pub(crate) fn new(
+        completion: StreamCompletion,
+        hooks: Option<Box<dyn StreamOutcomeHooks + Send>>,
+    ) -> Self {
         Self {
-            completion: None,
-            hooks: Some(hooks),
-            completed: false,
+            active: Some(ActiveStream { completion, hooks }),
         }
-    }
-
-    pub(crate) fn attach_completion(&mut self, completion: StreamCompletion) {
-        self.completion = Some(completion);
     }
 
     pub(crate) fn complete_success(&mut self) {
-        if self.completed {
-            return;
-        }
-        self.completed = true;
-        if let Some(mut hooks) = self.hooks.take() {
-            hooks.complete_success();
-        }
-        if let Some(mut completion) = self.completion.take() {
-            completion.complete_success();
+        if let Some(mut active) = self.active.take() {
+            if let Some(hooks) = &mut active.hooks {
+                hooks.complete_success();
+            }
+            active.completion.complete_success();
         }
     }
 
     pub(crate) fn complete_error(&mut self, error: &Error) {
-        if self.completed {
-            return;
-        }
-        self.completed = true;
-        if let Some(mut hooks) = self.hooks.take() {
-            hooks.complete_error(error);
-        }
-        if let Some(mut completion) = self.completion.take() {
-            completion.complete_error(error);
+        if let Some(mut active) = self.active.take() {
+            if let Some(hooks) = &mut active.hooks {
+                hooks.complete_error(error);
+            }
+            active.completion.complete_error(error);
         }
     }
 
     pub(crate) fn complete_canceled(&mut self) {
-        if self.completed {
-            return;
-        }
-        self.completed = true;
-        if let Some(mut hooks) = self.hooks.take() {
-            hooks.complete_canceled();
-        }
-        if let Some(mut completion) = self.completion.take() {
-            completion.complete_canceled();
+        if let Some(mut active) = self.active.take() {
+            if let Some(hooks) = &mut active.hooks {
+                hooks.complete_canceled();
+            }
+            active.completion.complete_canceled();
         }
     }
 }
@@ -79,9 +68,7 @@ impl std::fmt::Debug for StreamLifecycle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("StreamLifecycle")
-            .field("has_completion", &self.completion.is_some())
-            .field("has_hooks", &self.hooks.is_some())
-            .field("completed", &self.completed)
+            .field("completed", &self.active.is_none())
             .finish()
     }
 }

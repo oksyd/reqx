@@ -1,4 +1,3 @@
-use std::convert::Infallible;
 use std::error::Error as StdError;
 
 use bytes::Bytes;
@@ -13,13 +12,9 @@ pub(crate) type ReqBody = UnsyncBoxBody<Bytes, BoxBodyError>;
 
 pub(crate) type RequestBody = crate::core::request_body::RequestBody<ReqBody>;
 
-fn map_infallible_to_box_error(never: Infallible) -> BoxBodyError {
-    match never {}
-}
-
 pub(crate) fn buffered_req_body(body: Bytes) -> ReqBody {
     Full::new(body)
-        .map_err(map_infallible_to_box_error)
+        .map_err(|never| -> BoxBodyError { never })
         .boxed_unsync()
 }
 
