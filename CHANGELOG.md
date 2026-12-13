@@ -1,3 +1,13 @@
+## [0.2.17] - 2026-12-13
+
+### 🚀 Features
+
+- *(tls)* [**breaking**] Make Graviola the default rustls provider
+## [0.2.16] - 2026-11-13
+
+### ⚙️ Miscellaneous Tasks
+
+- Release reqx version 0.2.16
 ## [0.2.15] - 2026-11-09
 
 ### ⚙️ Miscellaneous Tasks
