@@ -203,12 +203,12 @@ where
     }
 }
 
-#[cfg(feature = "_async")]
+#[cfg(any(feature = "_async-rustls", feature = "async-tls-native"))]
 mod async_stream;
-#[cfg(feature = "_blocking")]
+#[cfg(any(feature = "_blocking-rustls", feature = "blocking-tls-native"))]
 mod blocking_stream;
 
-#[cfg(feature = "_async")]
+#[cfg(any(feature = "_async-rustls", feature = "async-tls-native"))]
 #[cfg_attr(
     docsrs,
     doc(cfg(any(
@@ -220,9 +220,9 @@ mod blocking_stream;
     )))
 )]
 pub use async_stream::ResponseStream;
-#[cfg(feature = "_async")]
+#[cfg(any(feature = "_async-rustls", feature = "async-tls-native"))]
 pub(crate) use async_stream::ResponseStreamContext;
-#[cfg(feature = "_blocking")]
+#[cfg(any(feature = "_blocking-rustls", feature = "blocking-tls-native"))]
 #[cfg_attr(
     docsrs,
     doc(cfg(any(
@@ -234,7 +234,7 @@ pub(crate) use async_stream::ResponseStreamContext;
     )))
 )]
 pub use blocking_stream::BlockingResponseStream;
-#[cfg(feature = "_blocking")]
+#[cfg(any(feature = "_blocking-rustls", feature = "blocking-tls-native"))]
 pub(crate) use blocking_stream::BlockingResponseStreamContext;
 
 #[cfg(test)]

@@ -1,77 +1,5 @@
 use crate::core::error::{Error, ErrorCode};
-use crate::tls::{TlsBackend, TlsRootStore};
 
-#[cfg(any(
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-#[test]
-fn blocking_rustls_root_ca_pem_rejects_non_certificate_blocks() {
-    crate::test_support::install_crypto_provider();
-    #[cfg(feature = "blocking-tls-rustls-ring")]
-    let backend = TlsBackend::RustlsRing;
-    #[cfg(all(
-        not(feature = "blocking-tls-rustls-ring"),
-        feature = "blocking-tls-rustls-aws-lc-rs"
-    ))]
-    let backend = TlsBackend::RustlsAwsLcRs;
-    #[cfg(all(
-        not(feature = "blocking-tls-rustls-ring"),
-        not(feature = "blocking-tls-rustls-aws-lc-rs"),
-        feature = "blocking-tls-rustls-graviola"
-    ))]
-    let backend = TlsBackend::RustlsGraviola;
-    #[cfg(all(
-        not(feature = "blocking-tls-rustls-ring"),
-        not(feature = "blocking-tls-rustls-aws-lc-rs"),
-        not(feature = "blocking-tls-rustls-graviola"),
-        feature = "blocking-tls-rustls-no-provider"
-    ))]
-    let backend = TlsBackend::RustlsNoProvider;
-
-    let result = crate::blocking_client::Client::builder("https://api.example.com")
-        .tls_backend(backend)
-        .tls_root_store(TlsRootStore::WebPki)
-        .tls_root_ca_pem(
-            b"-----BEGIN PRIVATE KEY-----\nAQIDBA==\n-----END PRIVATE KEY-----\n".to_vec(),
-        )
-        .build();
-
-    let error = match result {
-        Ok(_) => panic!("root CA PEM should reject non-certificate PEM blocks"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsConfig { message, .. } => {
-            assert!(message.contains("non-certificate block"));
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-}
-
-#[cfg(feature = "blocking-tls-native")]
-#[test]
-fn blocking_native_tls_webpki_root_store_is_rejected() {
-    crate::test_support::install_crypto_provider();
-    let result = crate::blocking_client::Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::NativeTls)
-        .tls_root_store(TlsRootStore::WebPki)
-        .build();
-    let error = match result {
-        Ok(_) => panic!("blocking native tls should reject webpki root store"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsConfig { message, .. } => {
-            assert!(message.contains("TlsRootStore::WebPki"));
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-}
-
-#[cfg(feature = "_blocking")]
 #[test]
 fn blocking_add_no_proxy_rejects_invalid_rule() {
     crate::test_support::install_crypto_provider();
@@ -85,7 +13,6 @@ fn blocking_add_no_proxy_rejects_invalid_rule() {
     assert_eq!(error.code(), ErrorCode::InvalidNoProxyRule);
 }
 
-#[cfg(feature = "_blocking")]
 #[test]
 fn blocking_no_proxy_rejects_invalid_rules() {
     crate::test_support::install_crypto_provider();
@@ -98,7 +25,6 @@ fn blocking_no_proxy_rejects_invalid_rules() {
     assert_eq!(error.code(), ErrorCode::InvalidNoProxyRule);
 }
 
-#[cfg(feature = "_blocking")]
 #[test]
 fn blocking_no_proxy_rejects_sensitive_url_shaped_rule() {
     crate::test_support::install_crypto_provider();
@@ -116,7 +42,6 @@ fn blocking_no_proxy_rejects_sensitive_url_shaped_rule() {
     }
 }
 
-#[cfg(feature = "_blocking")]
 #[test]
 fn blocking_build_rejects_non_http_proxy_scheme() {
     crate::test_support::install_crypto_provider();
@@ -139,7 +64,6 @@ fn blocking_build_rejects_non_http_proxy_scheme() {
     }
 }
 
-#[cfg(feature = "_blocking")]
 #[test]
 fn blocking_build_rejects_http_proxy_uri_with_invalid_authority() {
     crate::test_support::install_crypto_provider();
@@ -163,7 +87,6 @@ fn blocking_build_rejects_http_proxy_uri_with_invalid_authority() {
     }
 }
 
-#[cfg(feature = "_blocking")]
 #[test]
 fn blocking_build_rejects_http_proxy_uri_with_empty_port() {
     crate::test_support::install_crypto_provider();

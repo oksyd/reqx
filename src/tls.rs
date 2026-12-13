@@ -1,18 +1,6 @@
 use std::fmt;
 
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
+#[cfg(any(test, feature = "_async", feature = "_blocking"))]
 use crate::core::error::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,26 +8,29 @@ use crate::core::error::Error;
 /// TLS backend selected at runtime from capabilities compiled into the client.
 ///
 /// Each transport needs its matching Cargo feature. Selecting an unavailable
-/// backend fails at construction with `Error::TlsBackendUnavailable`. When more
+/// backend fails at construction with [`crate::Error::TlsBackendUnavailable`]. When more
 /// than one backend is compiled, the default priority for that transport is
-/// ring, AWS-LC, native TLS, Graviola, then the caller-installed provider.
-/// Cargo features are additive: use `default-features = false` to replace the
-/// default ring backend, and select a backend explicitly when combining features.
+/// Graviola, AWS-LC, ring, native TLS, then the caller-installed provider.
+/// Cargo features are additive. Use `default-features = false` to replace the
+/// default Graviola backend, and select a backend explicitly when combining features.
 ///
 /// Ring, AWS-LC, and Graviola are configured directly per client. The no-provider
-/// variant uses an application-installed process-wide rustls provider; install
-/// it once before building clients. It returns `Error::TlsBackendInit` if missing.
+/// variant uses a process-wide rustls provider installed by the application.
+/// Install it once before building clients. If it is missing, `build()` returns
+/// [`crate::Error::TlsBackendInit`].
 /// Graviola's provider selection does not change upload checksums or retry jitter.
 ///
 /// Async rustls/native backends support TLS version bounds. Blocking ureq
 /// does not expose version-bound setters. Root-store and identity limitations
 /// are documented on `ClientBuilder` and [`TlsRootStore`].
 pub enum TlsBackend {
-    /// `rustls` backed by the `ring` crypto provider.
+    /// `rustls` backed by `ring`. This provider lacks post-quantum key exchange.
     RustlsRing,
     /// `rustls` backed by the `aws-lc-rs` crypto provider.
     RustlsAwsLcRs,
-    /// `rustls` backed by Graviola, configured directly for this client.
+    /// The default `rustls` provider. Graviola builds on `x86_64` and `aarch64`.
+    /// If the CPU lacks the [required instructions](https://github.com/ctz/graviola#limitations),
+    /// `build()` returns [`crate::Error::TlsBackendInit`] without changing backends.
     RustlsGraviola,
     /// `rustls` backed by a crypto provider installed by the caller as the
     /// process-wide default (via `rustls::crypto::CryptoProvider::install_default`),
@@ -48,6 +39,39 @@ pub enum TlsBackend {
     RustlsNoProvider,
     /// The platform-native TLS stack exposed by `native-tls`.
     NativeTls,
+}
+
+#[cfg(any(feature = "_async", feature = "_blocking"))]
+impl TlsBackend {
+    const PRIORITY: [Self; 5] = [
+        Self::RustlsGraviola,
+        Self::RustlsAwsLcRs,
+        Self::RustlsRing,
+        Self::NativeTls,
+        Self::RustlsNoProvider,
+    ];
+
+    #[cfg(feature = "_async")]
+    pub(crate) fn for_async() -> impl Iterator<Item = Self> {
+        Self::PRIORITY.into_iter().filter(|backend| match backend {
+            Self::RustlsAwsLcRs => cfg!(feature = "async-tls-rustls-aws-lc-rs"),
+            Self::RustlsRing => cfg!(feature = "async-tls-rustls-ring"),
+            Self::NativeTls => cfg!(feature = "async-tls-native"),
+            Self::RustlsGraviola => cfg!(feature = "async-tls-rustls-graviola"),
+            Self::RustlsNoProvider => cfg!(feature = "async-tls-rustls-no-provider"),
+        })
+    }
+
+    #[cfg(feature = "_blocking")]
+    pub(crate) fn for_blocking() -> impl Iterator<Item = Self> {
+        Self::PRIORITY.into_iter().filter(|backend| match backend {
+            Self::RustlsAwsLcRs => cfg!(feature = "blocking-tls-rustls-aws-lc-rs"),
+            Self::RustlsRing => cfg!(feature = "blocking-tls-rustls-ring"),
+            Self::NativeTls => cfg!(feature = "blocking-tls-native"),
+            Self::RustlsGraviola => cfg!(feature = "blocking-tls-rustls-graviola"),
+            Self::RustlsNoProvider => cfg!(feature = "blocking-tls-rustls-no-provider"),
+        })
+    }
 }
 
 impl TlsBackend {
@@ -126,11 +150,14 @@ impl fmt::Debug for TlsRootCertificate {
 }
 
 #[derive(Clone)]
+pub(crate) struct PemIdentity {
+    pub(crate) cert_chain: Vec<u8>,
+    pub(crate) private_key: Vec<u8>,
+}
+
+#[derive(Clone)]
 pub(crate) enum TlsClientIdentity {
-    Pem {
-        cert_chain_pem: Vec<u8>,
-        private_key_pem: Vec<u8>,
-    },
+    Pem(PemIdentity),
     #[cfg(any(test, feature = "_async"))]
     Pkcs12 {
         identity_der: Vec<u8>,
@@ -138,16 +165,27 @@ pub(crate) enum TlsClientIdentity {
     },
 }
 
+#[cfg(any(feature = "_async-rustls", feature = "_blocking"))]
+impl TlsClientIdentity {
+    pub(crate) fn pem(&self, _backend: TlsBackend) -> crate::Result<&PemIdentity> {
+        match self {
+            Self::Pem(identity) => Ok(identity),
+            #[cfg(any(test, feature = "_async"))]
+            Self::Pkcs12 { .. } => Err(tls_config_error(
+                _backend,
+                "PKCS#12 identity requires async native-tls, use a PEM certificate chain and private key",
+            )),
+        }
+    }
+}
+
 impl fmt::Debug for TlsClientIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Pem {
-                cert_chain_pem,
-                private_key_pem,
-            } => formatter
+            Self::Pem(identity) => formatter
                 .debug_struct("Pem")
-                .field("cert_chain_pem_len", &cert_chain_pem.len())
-                .field("private_key_pem_len", &private_key_pem.len())
+                .field("cert_chain_pem_len", &identity.cert_chain.len())
+                .field("private_key_pem_len", &identity.private_key.len())
                 .finish(),
             #[cfg(any(test, feature = "_async"))]
             Self::Pkcs12 {
@@ -162,108 +200,90 @@ impl fmt::Debug for TlsClientIdentity {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct TlsOptions {
+    pub(crate) backend: Option<TlsBackend>,
     pub(crate) root_store: TlsRootStore,
     pub(crate) root_certificates: Vec<TlsRootCertificate>,
     pub(crate) client_identity: Option<TlsClientIdentity>,
-    pub(crate) min_protocol_version: Option<TlsVersion>,
-    pub(crate) max_protocol_version: Option<TlsVersion>,
+    #[cfg(feature = "_async")]
+    pub(crate) versions: TlsVersionBounds,
 }
 
-impl fmt::Debug for TlsOptions {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("TlsOptions")
-            .field("root_store", &self.root_store)
-            .field("root_certificates", &self.root_certificates)
-            .field("client_identity", &self.client_identity)
-            .field("min_protocol_version", &self.min_protocol_version)
-            .field("max_protocol_version", &self.max_protocol_version)
-            .finish()
+#[cfg(any(feature = "_async", feature = "_blocking"))]
+impl TlsOptions {
+    pub(crate) fn select_backend(
+        &self,
+        mut available: impl Iterator<Item = TlsBackend>,
+    ) -> crate::Result<TlsBackend> {
+        available
+            .find(|candidate| self.backend.is_none_or(|backend| backend == *candidate))
+            .ok_or_else(|| Error::TlsBackendUnavailable {
+                backend: self.backend.map_or("default", TlsBackend::as_str),
+            })
+    }
+
+    pub(crate) fn validate_roots(&self, backend: TlsBackend) -> crate::Result<()> {
+        let custom = !self.root_certificates.is_empty();
+        let message = match self.root_store {
+            TlsRootStore::BackendDefault if custom => {
+                "custom root CAs require tls_root_store(TlsRootStore::WebPki), tls_root_store(TlsRootStore::System), or tls_root_store(TlsRootStore::Specific)"
+            }
+            TlsRootStore::Specific if !custom => {
+                "tls_root_store(TlsRootStore::Specific) requires at least one root CA"
+            }
+            TlsRootStore::WebPki if backend == TlsBackend::NativeTls => {
+                "tls_root_store(TlsRootStore::WebPki) is unsupported for native-tls, use System or Specific"
+            }
+            _ => return Ok(()),
+        };
+        Err(tls_config_error(backend, message))
     }
 }
 
+#[cfg(any(feature = "async-tls-native", feature = "blocking-tls-native"))]
+mod native;
+#[cfg(any(feature = "_async-rustls", feature = "_blocking-rustls"))]
+mod rustls_config;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
+#[cfg(any(test, feature = "_async"))]
 pub(crate) struct TlsVersionBounds {
     pub(crate) min: Option<TlsVersion>,
     pub(crate) max: Option<TlsVersion>,
 }
 
-#[cfg(any(
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider"
-))]
+#[cfg(any(test, feature = "_async"))]
 impl TlsVersionBounds {
-    pub(crate) fn contains(self, version: TlsVersion) -> bool {
-        self.min.is_none_or(|min| version >= min) && self.max.is_none_or(|max| version <= max)
+    pub(crate) fn validate(self, backend: TlsBackend) -> crate::Result<()> {
+        if let (Some(min), Some(max)) = (self.min, self.max)
+            && min > max
+        {
+            return Err(tls_config_error(
+                backend,
+                format!(
+                    "invalid TLS version range: min version {} is greater than max version {}",
+                    min.as_str(),
+                    max.as_str()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "_async-rustls")]
+    pub(crate) fn rustls_versions(self) -> &'static [&'static rustls::SupportedProtocolVersion] {
+        const TLS13: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+        const TLS12: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12];
+        match (self.min, self.max) {
+            (Some(TlsVersion::V1_3), _) => TLS13,
+            (_, Some(TlsVersion::V1_2)) => TLS12,
+            _ => rustls::ALL_VERSIONS,
+        }
     }
 }
 
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-pub(crate) fn tls_version_bounds(
-    backend: TlsBackend,
-    tls_options: &TlsOptions,
-) -> crate::Result<TlsVersionBounds> {
-    let bounds = TlsVersionBounds {
-        min: tls_options.min_protocol_version,
-        max: tls_options.max_protocol_version,
-    };
-    if let (Some(min), Some(max)) = (bounds.min, bounds.max)
-        && min > max
-    {
-        return Err(tls_config_error(
-            backend,
-            format!(
-                "invalid TLS version range: min version {} is greater than max version {}",
-                min.as_str(),
-                max.as_str()
-            ),
-        ));
-    }
-    Ok(bounds)
-}
-
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
+#[cfg(any(test, feature = "_async", feature = "_blocking"))]
 pub(crate) fn tls_config_error(backend: TlsBackend, message: impl Into<String>) -> Error {
     Error::TlsConfig {
         backend: backend.as_str(),
@@ -271,305 +291,52 @@ pub(crate) fn tls_config_error(backend: TlsBackend, message: impl Into<String>) 
     }
 }
 
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-fn contains_pem_marker(haystack: &[u8], marker: &[u8]) -> bool {
-    find_subslice(haystack, marker).is_some()
-}
-
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-fn is_pem_outer_padding(value: &[u8]) -> bool {
-    value.iter().all(u8::is_ascii_whitespace)
-}
-
-#[cfg(any(
-    test,
-    feature = "async-tls-native",
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-native",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-pub(crate) fn parse_pem_certificate_blocks(
+#[cfg(any(test, feature = "_async", feature = "_blocking"))]
+pub(crate) fn parse_pem_certificate_blocks<'a>(
     backend: TlsBackend,
-    pem_bundle: &[u8],
+    mut pem: &'a [u8],
     context: &str,
-) -> crate::Result<Vec<Vec<u8>>> {
-    const PEM_BEGIN_PREFIX: &[u8] = b"-----BEGIN ";
-    const PEM_END_PREFIX: &[u8] = b"-----END ";
-    const PEM_BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
-    const PEM_END: &[u8] = b"-----END CERTIFICATE-----";
+) -> crate::Result<Vec<&'a [u8]>> {
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
 
+    let invalid = |reason: &str| tls_config_error(backend, format!("PEM {context} {reason}"));
     let mut blocks = Vec::new();
-    let mut cursor = 0usize;
-    loop {
-        let remaining = &pem_bundle[cursor..];
-        let next_begin = find_subslice(remaining, PEM_BEGIN_PREFIX);
-        let next_end = find_subslice(remaining, PEM_END_PREFIX);
-
-        match (next_begin, next_end) {
-            (None, None) => {
-                if !is_pem_outer_padding(remaining) {
-                    return Err(tls_config_error(
-                        backend,
-                        format!("PEM {context} contains data outside certificate blocks"),
-                    ));
-                }
-                break;
-            }
-            (None, Some(_)) => {
-                return Err(tls_config_error(
-                    backend,
-                    format!("PEM {context} contains an end marker without a matching begin marker"),
-                ));
-            }
-            (Some(begin_offset), Some(end_offset)) if end_offset < begin_offset => {
-                return Err(tls_config_error(
-                    backend,
-                    format!("PEM {context} contains an end marker without a matching begin marker"),
-                ));
-            }
-            (Some(begin_offset), _) => {
-                let begin = cursor + begin_offset;
-                if !is_pem_outer_padding(&pem_bundle[cursor..begin]) {
-                    return Err(tls_config_error(
-                        backend,
-                        format!("PEM {context} contains data outside certificate blocks"),
-                    ));
-                }
-                if !pem_bundle[begin..].starts_with(PEM_BEGIN) {
-                    return Err(tls_config_error(
-                        backend,
-                        format!("PEM {context} contains a non-certificate block"),
-                    ));
-                }
-
-                let end_search_start = begin + PEM_BEGIN.len();
-                let Some(end_offset) = find_subslice(&pem_bundle[end_search_start..], PEM_END)
-                else {
-                    return Err(tls_config_error(
-                        backend,
-                        format!("PEM {context} block is missing its END CERTIFICATE marker"),
-                    ));
-                };
-
-                if contains_pem_marker(
-                    &pem_bundle[end_search_start..end_search_start + end_offset],
-                    PEM_BEGIN_PREFIX,
-                ) {
-                    return Err(tls_config_error(
-                        backend,
-                        format!("PEM {context} contains a nested begin marker"),
-                    ));
-                }
-
-                let end = end_search_start + end_offset + PEM_END.len();
-                let mut block_end = end;
-                while block_end < pem_bundle.len()
-                    && (pem_bundle[block_end] == b'\n' || pem_bundle[block_end] == b'\r')
-                {
-                    block_end += 1;
-                }
-                blocks.push(pem_bundle[begin..block_end].to_vec());
-                cursor = block_end;
-            }
+    pem = pem.trim_ascii_start();
+    while !pem.is_empty() {
+        let Some(body) = pem.strip_prefix(BEGIN) else {
+            return Err(invalid(if pem.starts_with(b"-----BEGIN ") {
+                "contains a non-certificate block"
+            } else if pem.starts_with(b"-----END ") {
+                "contains an end marker without a matching begin marker"
+            } else {
+                "contains data outside certificate blocks"
+            }));
+        };
+        // Base64 never contains a dash. The first delimiter must close this certificate.
+        let end = body
+            .iter()
+            .position(|&byte| byte == b'-')
+            .unwrap_or(body.len());
+        let marker = &body[end..];
+        if marker.starts_with(b"-----BEGIN ") {
+            return Err(invalid("contains a nested begin marker"));
         }
+        let Some(tail) = marker.strip_prefix(END) else {
+            return Err(invalid("block is missing its END CERTIFICATE marker"));
+        };
+        let line_end = tail
+            .iter()
+            .take_while(|&&byte| matches!(byte, b'\r' | b'\n'))
+            .count();
+        blocks.push(&pem[..pem.len() - tail.len() + line_end]);
+        pem = tail.trim_ascii_start();
     }
-
     if blocks.is_empty() {
-        return Err(tls_config_error(
-            backend,
-            format!("no certificate blocks found in PEM {context}"),
-        ));
+        return Err(invalid("contains no certificate blocks"));
     }
-
     Ok(blocks)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{TlsBackend, parse_pem_certificate_blocks};
-    use crate::core::error::Error;
-
-    #[test]
-    fn pem_certificate_parser_rejects_unterminated_certificate_tail() {
-        let pem = concat!(
-            "-----BEGIN CERTIFICATE-----\n",
-            "AQIDBA==\n",
-            "-----END CERTIFICATE-----\n",
-            "-----BEGIN CERTIFICATE-----\n",
-            "AQIDBA==\n",
-        );
-
-        let error = parse_pem_certificate_blocks(
-            TlsBackend::RustlsRing,
-            pem.as_bytes(),
-            "root certificate",
-        )
-        .expect_err("unterminated certificate block must not be silently ignored");
-
-        match error {
-            Error::TlsConfig { message, .. } => {
-                assert!(message.contains("missing its END CERTIFICATE marker"));
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-    }
-
-    #[test]
-    fn pem_certificate_parser_rejects_non_certificate_blocks() {
-        let pem = concat!(
-            "-----BEGIN PRIVATE KEY-----\n",
-            "AQIDBA==\n",
-            "-----END PRIVATE KEY-----\n",
-        );
-
-        let error = parse_pem_certificate_blocks(
-            TlsBackend::RustlsRing,
-            pem.as_bytes(),
-            "root certificate",
-        )
-        .expect_err("root CA PEM must not accept non-certificate PEM blocks");
-
-        match error {
-            Error::TlsConfig { message, .. } => {
-                assert!(message.contains("non-certificate block"));
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-    }
-
-    #[test]
-    fn pem_certificate_parser_rejects_data_before_certificate_block() {
-        let pem = concat!(
-            "Bag Attributes\n",
-            "-----BEGIN CERTIFICATE-----\n",
-            "AQIDBA==\n",
-            "-----END CERTIFICATE-----\n",
-        );
-
-        let error = parse_pem_certificate_blocks(
-            TlsBackend::RustlsRing,
-            pem.as_bytes(),
-            "root certificate",
-        )
-        .expect_err("root CA PEM must not accept text outside certificate blocks");
-
-        match error {
-            Error::TlsConfig { message, .. } => {
-                assert!(message.contains("data outside certificate blocks"));
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-    }
-
-    #[test]
-    fn pem_certificate_parser_rejects_data_after_certificate_block() {
-        let pem = concat!(
-            "-----BEGIN CERTIFICATE-----\n",
-            "AQIDBA==\n",
-            "-----END CERTIFICATE-----\n",
-            "trailing data\n",
-        );
-
-        let error = parse_pem_certificate_blocks(
-            TlsBackend::RustlsRing,
-            pem.as_bytes(),
-            "root certificate",
-        )
-        .expect_err("root CA PEM must not accept trailing text outside certificate blocks");
-
-        match error {
-            Error::TlsConfig { message, .. } => {
-                assert!(message.contains("data outside certificate blocks"));
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-    }
-}
-
-#[cfg(test)]
 mod contract_tests;
-
-/// Select the provider explicitly without changing the process-wide default.
-/// Transport builders check their own feature availability before calling this.
-#[cfg(any(
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-rustls-no-provider",
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs",
-    feature = "blocking-tls-rustls-graviola",
-    feature = "blocking-tls-rustls-no-provider"
-))]
-pub(crate) fn rustls_crypto_provider(
-    backend: TlsBackend,
-) -> crate::Result<std::sync::Arc<rustls::crypto::CryptoProvider>> {
-    match backend {
-        #[cfg(any(feature = "async-tls-rustls-ring", feature = "blocking-tls-rustls-ring"))]
-        TlsBackend::RustlsRing => Ok(std::sync::Arc::new(rustls::crypto::ring::default_provider())),
-        #[cfg(any(feature = "async-tls-rustls-aws-lc-rs", feature = "blocking-tls-rustls-aws-lc-rs"))]
-        TlsBackend::RustlsAwsLcRs => Ok(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider())),
-        #[cfg(any(feature = "async-tls-rustls-graviola", feature = "blocking-tls-rustls-graviola"))]
-        TlsBackend::RustlsGraviola => Ok(std::sync::Arc::new(rustls_graviola::default_provider())),
-        #[cfg(any(feature = "async-tls-rustls-no-provider", feature = "blocking-tls-rustls-no-provider"))]
-        TlsBackend::RustlsNoProvider => {
-            rustls::crypto::CryptoProvider::get_default().cloned().ok_or_else(|| Error::TlsBackendInit {
-                backend: backend.as_str(),
-                message: "no rustls CryptoProvider is installed as the process-wide default; call CryptoProvider::install_default() before building a rustls-no-provider client".to_owned(),
-            })
-        }
-        _ => Err(Error::TlsBackendUnavailable { backend: backend.as_str() }),
-    }
-}

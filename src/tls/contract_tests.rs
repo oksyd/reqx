@@ -1,32 +1,24 @@
-use super::tls_version_bounds;
+use super::TlsVersionBounds;
 
 use crate::core::error::Error;
 use crate::tls::{
-    TlsBackend, TlsClientIdentity, TlsOptions, TlsRootCertificate, TlsRootStore, TlsVersion,
+    PemIdentity, TlsBackend, TlsClientIdentity, TlsOptions, TlsRootCertificate, TlsRootStore,
+    TlsVersion,
 };
 
 #[test]
 fn tls_version_bounds_validate_range() {
-    let tls_options = TlsOptions {
-        min_protocol_version: Some(TlsVersion::V1_2),
-        max_protocol_version: Some(TlsVersion::V1_3),
-        ..TlsOptions::default()
+    let valid = TlsVersionBounds {
+        min: Some(TlsVersion::V1_2),
+        max: Some(TlsVersion::V1_3),
     };
-    assert_eq!(
-        tls_version_bounds(TlsBackend::RustlsRing, &tls_options)
-            .expect("version bounds should validate"),
-        crate::tls::TlsVersionBounds {
-            min: Some(TlsVersion::V1_2),
-            max: Some(TlsVersion::V1_3),
-        }
-    );
+    valid.validate(TlsBackend::RustlsRing).unwrap();
 
-    let invalid = TlsOptions {
-        min_protocol_version: Some(TlsVersion::V1_3),
-        max_protocol_version: Some(TlsVersion::V1_2),
-        ..TlsOptions::default()
+    let invalid = TlsVersionBounds {
+        min: Some(TlsVersion::V1_3),
+        max: Some(TlsVersion::V1_2),
     };
-    match tls_version_bounds(TlsBackend::RustlsRing, &invalid) {
+    match invalid.validate(TlsBackend::RustlsRing) {
         Ok(_) => panic!("invalid tls version bounds should fail"),
         Err(Error::TlsConfig { message, .. }) => {
             assert!(message.contains("min version"));
@@ -43,12 +35,11 @@ fn tls_options_debug_omits_key_material_and_passwords() {
             TlsRootCertificate::Pem(b"secret-root-ca-pem".to_vec()),
             TlsRootCertificate::Der(b"secret-root-ca-der".to_vec()),
         ],
-        client_identity: Some(TlsClientIdentity::Pem {
-            cert_chain_pem: b"secret-cert-chain".to_vec(),
-            private_key_pem: b"secret-private-key".to_vec(),
-        }),
-        min_protocol_version: Some(TlsVersion::V1_2),
-        max_protocol_version: Some(TlsVersion::V1_3),
+        client_identity: Some(TlsClientIdentity::Pem(PemIdentity {
+            cert_chain: b"secret-cert-chain".to_vec(),
+            private_key: b"secret-private-key".to_vec(),
+        })),
+        ..TlsOptions::default()
     };
     let debug = format!("{pem_options:?}");
 
@@ -72,4 +63,58 @@ fn tls_options_debug_omits_key_material_and_passwords() {
     assert!(debug.contains("password_len"));
     assert!(!debug.contains("secret-pkcs12-identity"));
     assert!(!debug.contains("secret-password"));
+}
+
+#[test]
+fn certificate_bundles_allow_whitespace_and_multiple_line_endings() {
+    let first = "-----BEGIN CERTIFICATE-----\r\nAQID\r\n-----END CERTIFICATE-----\r\n";
+    let second = "-----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----";
+    let input = format!(" \n{first}\t {second} \t");
+    let blocks =
+        super::parse_pem_certificate_blocks(TlsBackend::RustlsAwsLcRs, input.as_bytes(), "test")
+            .unwrap();
+    assert_eq!(blocks, [first.as_bytes(), second.as_bytes()]);
+}
+
+#[test]
+fn certificate_bundles_reject_invalid_boundaries() {
+    let valid = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
+    let missing_end = "missing its END CERTIFICATE marker";
+    let outside = "data outside certificate blocks";
+    for (text, reason) in [
+        ("", "no certificate blocks"),
+        (" \r\n", "no certificate blocks"),
+        (
+            "-----END CERTIFICATE-----",
+            "without a matching begin marker",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----",
+            "nested begin marker",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nAQID\n-----END PRIVATE KEY-----\n-----END CERTIFICATE-----",
+            missing_end,
+        ),
+        (
+            "-----BEGIN PRIVATE KEY-----\nAQIDBA==\n-----END PRIVATE KEY-----\n",
+            "non-certificate block",
+        ),
+        (
+            &format!("{valid}-----BEGIN CERTIFICATE-----\nAQID\n"),
+            missing_end,
+        ),
+        (&format!("Bag Attributes\n{valid}"), outside),
+        (&format!("{valid}trailing data"), outside),
+    ] {
+        let result = super::parse_pem_certificate_blocks(
+            TlsBackend::RustlsAwsLcRs,
+            text.as_bytes(),
+            "root certificate",
+        );
+        assert!(
+            matches!(&result, Err(Error::TlsConfig { message, .. }) if message.contains(reason)),
+            "{text:?} returned {result:?}"
+        );
+    }
 }

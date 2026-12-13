@@ -24,6 +24,7 @@ mod dns;
 mod execute;
 pub(crate) mod limiters;
 mod request;
+mod tls;
 pub(crate) mod transport;
 use crate::blocking_client::limiters::RequestLimiters;
 pub use builder::ClientBuilder;

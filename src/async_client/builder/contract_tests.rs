@@ -6,82 +6,38 @@ use crate::core::error::{Error, ErrorCode};
 use crate::core::policy::StatusPolicy;
 use crate::rate_limit::RateLimitPolicy;
 use crate::resilience::{AdaptiveConcurrencyPolicy, CircuitBreakerPolicy, RetryBudgetPolicy};
-#[cfg(any(
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola",
-    feature = "async-tls-native"
-))]
-use crate::tls::TlsVersion;
-use crate::tls::{TlsBackend, TlsRootStore};
+use crate::tls::{TlsBackend, TlsRootStore, TlsVersion};
 
-#[cfg(feature = "async-tls-rustls-ring")]
 #[test]
-fn selecting_tls_version_for_rustls_ring_builds() {
+fn supported_backends_accept_explicit_tls_versions() {
     crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://example.com")
-        .tls_backend(TlsBackend::RustlsRing)
-        .tls_version(TlsVersion::V1_2)
-        .build()
-        .expect("rustls ring client should build with explicit tls version");
-
-    assert_eq!(client.tls_backend(), TlsBackend::RustlsRing);
-}
-
-#[cfg(feature = "async-tls-rustls-aws-lc-rs")]
-#[test]
-fn selecting_tls_version_for_rustls_aws_lc_builds() {
-    crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://example.com")
-        .tls_backend(TlsBackend::RustlsAwsLcRs)
-        .tls_max_version(TlsVersion::V1_2)
-        .build()
-        .expect("rustls aws-lc client should build with max tls version");
-
-    assert_eq!(client.tls_backend(), TlsBackend::RustlsAwsLcRs);
-}
-
-#[cfg(feature = "async-tls-native")]
-#[test]
-fn selecting_tls_version_for_native_tls12_builds() {
-    crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://example.com")
-        .tls_backend(TlsBackend::NativeTls)
-        .tls_version(TlsVersion::V1_2)
-        .build()
-        .expect("native tls client should build with explicit tls 1.2");
-
-    assert_eq!(client.tls_backend(), TlsBackend::NativeTls);
-}
-
-#[cfg(feature = "async-tls-native")]
-#[test]
-fn selecting_tls13_bounds_for_native_tls_builds() {
-    crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://example.com")
-        .tls_backend(TlsBackend::NativeTls)
-        .tls_min_version(TlsVersion::V1_2)
-        .tls_max_version(TlsVersion::V1_3)
-        .build()
-        .expect("native tls client should build with tls 1.2..=1.3 bounds");
-
-    assert_eq!(client.tls_backend(), TlsBackend::NativeTls);
+    for backend in TlsBackend::for_async() {
+        let builder = || Client::builder("https://example.com").tls_backend(backend);
+        let exact = builder().tls_version(TlsVersion::V1_2).build().unwrap();
+        assert_eq!(exact.tls_backend(), backend);
+        let range = builder()
+            .tls_min_version(TlsVersion::V1_2)
+            .tls_max_version(TlsVersion::V1_3)
+            .build()
+            .unwrap();
+        assert_eq!(range.tls_backend(), backend);
+        let invalid = builder()
+            .tls_min_version(TlsVersion::V1_3)
+            .tls_max_version(TlsVersion::V1_2);
+        assert!(matches!(invalid.build(), Err(Error::TlsConfig { .. })));
+    }
 }
 
 #[test]
 fn invalid_tls_root_ca_pem_returns_tls_config_error() {
     crate::test_support::install_crypto_provider();
     let result = Client::builder("https://api.example.com")
+        .tls_root_store(TlsRootStore::Specific)
         .tls_root_ca_pem("not-a-pem-certificate")
         .build();
-    let error = match result {
-        Ok(_) => panic!("invalid root ca pem should fail"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsConfig { .. } => {}
-        other => panic!("unexpected error: {other}"),
-    }
+    assert!(
+        matches!(result, Err(Error::TlsConfig { message, .. }) if message.contains("PEM root certificate"))
+    );
 }
 
 #[test]
@@ -556,89 +512,18 @@ fn custom_root_ca_requires_explicit_root_store() {
     }
 }
 
-#[cfg(any(
-    feature = "async-tls-rustls-ring",
-    feature = "async-tls-rustls-aws-lc-rs",
-    feature = "async-tls-rustls-graviola"
-))]
+#[cfg(feature = "_async-rustls")]
 #[test]
-fn async_rustls_root_ca_pem_rejects_non_certificate_blocks() {
+fn rustls_backends_reject_pkcs12_identities() {
     crate::test_support::install_crypto_provider();
-    #[cfg(feature = "async-tls-rustls-ring")]
-    let backend = TlsBackend::RustlsRing;
-    #[cfg(all(
-        not(feature = "async-tls-rustls-ring"),
-        feature = "async-tls-rustls-aws-lc-rs"
-    ))]
-    let backend = TlsBackend::RustlsAwsLcRs;
-    #[cfg(all(
-        not(feature = "async-tls-rustls-ring"),
-        not(feature = "async-tls-rustls-aws-lc-rs"),
-        feature = "async-tls-rustls-graviola"
-    ))]
-    let backend = TlsBackend::RustlsGraviola;
-
-    let result = Client::builder("https://api.example.com")
-        .tls_backend(backend)
-        .tls_root_store(TlsRootStore::WebPki)
-        .tls_root_ca_pem(
-            b"-----BEGIN PRIVATE KEY-----\nAQIDBA==\n-----END PRIVATE KEY-----\n".to_vec(),
-        )
-        .build();
-
-    let error = match result {
-        Ok(_) => panic!("root CA PEM should reject non-certificate PEM blocks"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsConfig { message, .. } => {
-            assert!(message.contains("non-certificate block"));
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-}
-
-#[test]
-fn rustls_backend_rejects_pkcs12_identity_configuration() {
-    crate::test_support::install_crypto_provider();
-    #[cfg(feature = "async-tls-rustls-ring")]
-    let backend = Some(TlsBackend::RustlsRing);
-    #[cfg(all(
-        not(feature = "async-tls-rustls-ring"),
-        feature = "async-tls-rustls-aws-lc-rs"
-    ))]
-    let backend = Some(TlsBackend::RustlsAwsLcRs);
-    #[cfg(all(
-        not(feature = "async-tls-rustls-ring"),
-        not(feature = "async-tls-rustls-aws-lc-rs"),
-        feature = "async-tls-rustls-graviola"
-    ))]
-    let backend = Some(TlsBackend::RustlsGraviola);
-    #[cfg(all(
-        not(feature = "async-tls-rustls-ring"),
-        not(feature = "async-tls-rustls-aws-lc-rs"),
-        not(feature = "async-tls-rustls-graviola")
-    ))]
-    let backend: Option<TlsBackend> = None;
-
-    let Some(backend) = backend else {
-        return;
-    };
-
-    let result = Client::builder("https://api.example.com")
-        .tls_backend(backend)
-        .tls_client_identity_pkcs12(vec![0x30, 0x82], "secret")
-        .build();
-    let error = match result {
-        Ok(_) => panic!("rustls should reject pkcs12 identity"),
-        Err(error) => error,
-    };
-
-    match error {
-        Error::TlsConfig { message, .. } => {
-            assert!(message.contains("PKCS#12 identity"));
-        }
-        other => panic!("unexpected error: {other}"),
+    for backend in TlsBackend::for_async().filter(|backend| *backend != TlsBackend::NativeTls) {
+        let result = Client::builder("https://api.example.com")
+            .tls_backend(backend)
+            .tls_client_identity_pkcs12(vec![0x30, 0x82], "secret")
+            .build();
+        assert!(
+            matches!(result, Err(Error::TlsConfig { message, .. }) if message.contains("PKCS#12 identity"))
+        );
     }
 }
 
@@ -851,105 +736,4 @@ fn async_builder_accepts_otel_when_feature_is_available() {
         .otel_enabled(true)
         .build()
         .expect("OpenTelemetry should be available with the otel feature");
-}
-
-#[cfg(feature = "async-tls-rustls-ring")]
-#[test]
-fn selecting_rustls_ring_backend_builds_when_feature_enabled() {
-    crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::RustlsRing)
-        .build()
-        .expect("rustls ring backend should build when feature is enabled");
-    assert_eq!(client.tls_backend(), TlsBackend::RustlsRing);
-}
-
-#[cfg(not(feature = "async-tls-rustls-ring"))]
-#[test]
-fn selecting_rustls_ring_backend_returns_unavailable_when_feature_disabled() {
-    crate::test_support::install_crypto_provider();
-    let result = Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::RustlsRing)
-        .build();
-    let error = match result {
-        Ok(_) => panic!("rustls ring backend should be unavailable when feature is disabled"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsBackendUnavailable { backend } => {
-            assert_eq!(backend, TlsBackend::RustlsRing.as_str());
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-}
-
-#[cfg(feature = "async-tls-rustls-aws-lc-rs")]
-#[test]
-fn selecting_rustls_aws_lc_backend_builds_when_feature_enabled() {
-    crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::RustlsAwsLcRs)
-        .build()
-        .expect("rustls aws-lc-rs backend should build when feature is enabled");
-    assert_eq!(client.tls_backend(), TlsBackend::RustlsAwsLcRs);
-}
-
-#[cfg(not(feature = "async-tls-rustls-aws-lc-rs"))]
-#[test]
-fn selecting_rustls_aws_lc_backend_returns_unavailable_when_feature_disabled() {
-    crate::test_support::install_crypto_provider();
-    let result = Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::RustlsAwsLcRs)
-        .build();
-    let error = match result {
-        Ok(_) => panic!("rustls aws-lc-rs backend should be unavailable when feature is disabled"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsBackendUnavailable { backend } => {
-            assert_eq!(backend, TlsBackend::RustlsAwsLcRs.as_str());
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-}
-
-#[cfg(feature = "async-tls-native")]
-#[test]
-fn selecting_native_tls_backend_builds_when_feature_enabled() {
-    crate::test_support::install_crypto_provider();
-    let client = Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::NativeTls)
-        .build()
-        .expect("native tls backend should build when feature is enabled");
-    assert_eq!(client.tls_backend(), TlsBackend::NativeTls);
-}
-
-#[cfg(not(feature = "async-tls-native"))]
-#[test]
-fn selecting_native_tls_backend_returns_unavailable_when_feature_disabled() {
-    crate::test_support::install_crypto_provider();
-    let result = Client::builder("https://api.example.com")
-        .tls_backend(TlsBackend::NativeTls)
-        .build();
-    let error = match result {
-        Ok(_) => panic!("native tls backend should be unavailable when feature is disabled"),
-        Err(error) => error,
-    };
-    match error {
-        Error::TlsBackendUnavailable { backend } => {
-            assert_eq!(backend, TlsBackend::NativeTls.as_str());
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-}
-
-#[cfg(feature = "async-tls-rustls-graviola")]
-#[test]
-fn selecting_tls_version_for_graviola_builds() {
-    let client = Client::builder("https://example.com")
-        .tls_backend(TlsBackend::RustlsGraviola)
-        .tls_version(TlsVersion::V1_2)
-        .build()
-        .expect("Graviola supports explicit TLS versions");
-    assert_eq!(client.tls_backend(), TlsBackend::RustlsGraviola);
 }

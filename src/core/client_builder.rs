@@ -27,7 +27,9 @@ use crate::core::util::{
 };
 use crate::rate_limit::{RateLimitPolicy, ServerThrottleScope};
 use crate::resilience::{AdaptiveConcurrencyPolicy, CircuitBreakerPolicy, RetryBudgetPolicy};
-use crate::tls::{TlsBackend, TlsClientIdentity, TlsOptions, TlsRootCertificate, TlsRootStore};
+use crate::tls::{
+    PemIdentity, TlsBackend, TlsClientIdentity, TlsOptions, TlsRootCertificate, TlsRootStore,
+};
 
 /// Shared client configuration with transport-specific settings.
 ///
@@ -77,7 +79,6 @@ pub struct ClientBuilder<T> {
     pub(crate) server_throttle_scope: ServerThrottleScope,
     pub(crate) redirect_policy: RedirectPolicy,
     pub(crate) default_status_policy: StatusPolicy,
-    pub(crate) tls_backend: TlsBackend,
     pub(crate) tls_options: TlsOptions,
     pub(crate) endpoint_selector: Option<Arc<dyn EndpointSelector>>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -95,11 +96,10 @@ pub struct ClientBuilder<T> {
 }
 
 impl<T> ClientBuilder<T> {
-    pub(crate) fn new(
-        base_url: impl Into<String>,
-        transport_options: T,
-        tls_backend: TlsBackend,
-    ) -> Self {
+    pub(crate) fn new(base_url: impl Into<String>) -> Self
+    where
+        T: Default,
+    {
         let defaults = ClientProfile::default().defaults();
         Self {
             base_url: base_url.into(),
@@ -126,7 +126,6 @@ impl<T> ClientBuilder<T> {
             server_throttle_scope: ServerThrottleScope::Auto,
             redirect_policy: defaults.redirect_policy,
             default_status_policy: defaults.status_policy,
-            tls_backend,
             tls_options: TlsOptions::default(),
             endpoint_selector: None,
             clock: Arc::new(SystemClock),
@@ -140,7 +139,7 @@ impl<T> ClientBuilder<T> {
             otel_path_normalizer: Arc::new(StandardOtelPathNormalizer),
             interceptors: Vec::new(),
             observers: Vec::new(),
-            transport_options,
+            transport_options: T::default(),
         }
     }
 
@@ -430,11 +429,11 @@ impl<T> ClientBuilder<T> {
 
     /// Selects the TLS backend used by this client.
     ///
-    /// Async `rustls` backends support TLS version bounds. Async `native-tls`
-    /// maps configured version bounds onto the platform TLS stack and rejects
-    /// [`TlsRootStore::WebPki`] at build time.
+    /// Each transport supports only its own enabled Cargo features. See
+    /// [`TlsBackend`] for the default priority. Selecting a disabled backend
+    /// returns [`Error::TlsBackendUnavailable`] when building the client.
     pub fn tls_backend(mut self, tls_backend: TlsBackend) -> Self {
-        self.tls_backend = tls_backend;
+        self.tls_options.backend = Some(tls_backend);
         self
     }
 
@@ -474,7 +473,8 @@ impl<T> ClientBuilder<T> {
     /// Custom root CAs require [`TlsRootStore::WebPki`],
     /// [`TlsRootStore::System`], or [`TlsRootStore::Specific`]. For rustls
     /// backends, [`TlsRootStore::WebPki`] appends explicit custom roots to the
-    /// bundled Mozilla roots. Async `native-tls` rejects [`TlsRootStore::WebPki`].
+    /// bundled Mozilla roots. Both native TLS backends reject [`TlsRootStore::WebPki`].
+    /// Blocking native TLS requires [`TlsRootStore::Specific`] for custom roots.
     pub fn tls_root_store(mut self, tls_root_store: TlsRootStore) -> Self {
         self.tls_options.root_store = tls_root_store;
         self
@@ -513,15 +513,21 @@ impl<T> ClientBuilder<T> {
     }
 
     /// Sets a PEM-encoded client certificate chain and private key for mTLS.
+    ///
+    /// Put the leaf certificate first. Pass the unencrypted key separately
+    /// and use PKCS#8 for native TLS. Both clients validate the identity
+    /// during construction. Rustls returns [`Error::TlsConfig`] for a mismatch
+    /// detected by the selected crypto provider. Native TLS delegates key
+    /// validation to the platform and may return [`Error::TlsBackendInit`].
     pub fn tls_client_identity_pem(
         mut self,
         cert_chain_pem: impl Into<Vec<u8>>,
         private_key_pem: impl Into<Vec<u8>>,
     ) -> Self {
-        self.tls_options.client_identity = Some(TlsClientIdentity::Pem {
-            cert_chain_pem: cert_chain_pem.into(),
-            private_key_pem: private_key_pem.into(),
-        });
+        self.tls_options.client_identity = Some(TlsClientIdentity::Pem(PemIdentity {
+            cert_chain: cert_chain_pem.into(),
+            private_key: private_key_pem.into(),
+        }));
         self
     }
 

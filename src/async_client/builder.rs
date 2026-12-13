@@ -92,8 +92,8 @@ impl ClientBuilder {
     /// [`TlsVersion::V1_3`]. Async `native-tls` forwards the configured range
     /// to the underlying platform TLS implementation.
     pub fn tls_version(mut self, version: TlsVersion) -> Self {
-        self.tls_options.min_protocol_version = Some(version);
-        self.tls_options.max_protocol_version = Some(version);
+        self.tls_options.versions.min = Some(version);
+        self.tls_options.versions.max = Some(version);
         self
     }
 
@@ -102,7 +102,7 @@ impl ClientBuilder {
     /// Async `native-tls` forwards the configured range to the underlying
     /// platform TLS implementation.
     pub fn tls_min_version(mut self, version: TlsVersion) -> Self {
-        self.tls_options.min_protocol_version = Some(version);
+        self.tls_options.versions.min = Some(version);
         self
     }
 
@@ -111,14 +111,13 @@ impl ClientBuilder {
     /// Async `native-tls` forwards the configured range to the underlying
     /// platform TLS implementation.
     pub fn tls_max_version(mut self, version: TlsVersion) -> Self {
-        self.tls_options.max_protocol_version = Some(version);
+        self.tls_options.versions.max = Some(version);
         self
     }
 
     /// Clears any configured TLS version bounds.
     pub fn clear_tls_version_bounds(mut self) -> Self {
-        self.tls_options.min_protocol_version = None;
-        self.tls_options.max_protocol_version = None;
+        self.tls_options.versions = Default::default();
         self
     }
 
@@ -144,6 +143,9 @@ impl ClientBuilder {
     /// [`crate::Error::TlsConfig`].
     pub fn build(mut self) -> crate::Result<Client> {
         let dns_overrides = self.validate()?;
+        let tls_backend = self
+            .tls_options
+            .select_backend(crate::tls::TlsBackend::for_async())?;
         if let Some(proxy_uri) = self.http_proxy.as_ref() {
             let proxy_uri_has_credentials = proxy_uri
                 .authority()
@@ -188,7 +190,7 @@ impl ClientBuilder {
             no_proxy_rules: self.no_proxy_rules,
         });
         let transport = build_transport_client(
-            self.tls_backend,
+            tls_backend,
             super::proxy::ProxyConnector::new(
                 proxy_config.clone(),
                 self.connect_timeout,
@@ -237,7 +239,7 @@ impl ClientBuilder {
                 .map(Arc::new),
                 server_throttle_scope: self.server_throttle_scope,
                 client_name: self.client_name,
-                tls_backend: self.tls_backend,
+                tls_backend,
                 proxy_config,
                 transport,
                 endpoint_selector: self.endpoint_selector,

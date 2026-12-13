@@ -52,41 +52,18 @@ Note: examples that perform real HTTP calls use `https://postman-echo.com`.
 | `tls_backends.rs`         | Choose TLS backend based on enabled features                      | `cargo run --example tls_backends`                                                     |
 | `custom_ca_mtls.rs`       | Configure custom CA trust and mTLS client identity                | `cargo run --example custom_ca_mtls`                                                   |
 | `interceptor_redirect.rs` | Interceptor lifecycle hooks + redirect policy                     | `cargo run --example interceptor_redirect`                                             |
-| `blocking_basic.rs`       | Blocking request flow with sync transport                         | `cargo run --example blocking_basic --no-default-features -F blocking-tls-rustls-ring` |
-| `blocking_streaming.rs`   | Blocking reader upload + writer download helpers                  | `cargo run --example blocking_streaming --no-default-features -F blocking-tls-rustls-ring` |
+| `blocking_basic.rs`       | Blocking request flow with sync transport                         | `cargo run --example blocking_basic --no-default-features -F blocking-tls-rustls-graviola` |
+| `blocking_streaming.rs`   | Blocking reader upload + writer download helpers                  | `cargo run --example blocking_streaming --no-default-features -F blocking-tls-rustls-graviola` |
 | `resumable_upload.rs`     | Async resumable multipart upload with persisted checkpoint         | `cargo run --example resumable_upload --no-default-features --features resumable-upload-async`                                                   |
 
 ## Feature-Specific TLS Runs
 
-Use `native-tls`:
+The async client defaults to [Graviola](https://github.com/ctz/graviola#limitations).
+Disable default features to try a different TLS backend.
 
 ```bash
+cargo run --example tls_backends
+cargo run --example tls_backends --no-default-features -F async-tls-rustls-aws-lc-rs
+cargo run --example tls_backends --no-default-features -F async-tls-rustls-ring
 cargo run --example tls_backends --no-default-features -F async-tls-native
 ```
-
-Use `rustls + aws-lc-rs`:
-
-```bash
-cargo run --example tls_backends --no-default-features -F async-tls-rustls-aws-lc-rs
-```
-
-Use blocking sync client (`ureq + rustls`):
-
-```bash
-cargo run --example blocking_basic --no-default-features -F blocking-tls-rustls-ring
-```
-
-```bash
-cargo run --example blocking_streaming --no-default-features -F blocking-tls-rustls-ring
-```
-
-### Graviola TLS
-
-These examples configure Graviola per client without installing a global provider:
-
-```bash
-cargo run --example tls_backends --no-default-features -F async-tls-rustls-graviola
-cargo run --example blocking_streaming --no-default-features -F blocking-tls-rustls-graviola
-```
-
-Use a supported x86_64 or aarch64 CPU as documented by Graviola.

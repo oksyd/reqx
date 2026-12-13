@@ -37,24 +37,11 @@ pub(crate) fn classify_io_transport_error_kind(
 pub(crate) fn is_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(error);
     while let Some(cause) = current {
-        #[cfg(any(
-            feature = "async-tls-rustls-ring",
-            feature = "async-tls-rustls-aws-lc-rs",
-            feature = "async-tls-rustls-graviola",
-            feature = "async-tls-rustls-no-provider",
-            feature = "blocking-tls-rustls-ring",
-            feature = "blocking-tls-rustls-aws-lc-rs",
-            feature = "blocking-tls-rustls-graviola",
-            feature = "blocking-tls-rustls-no-provider"
-        ))]
+        #[cfg(any(feature = "_async-rustls", feature = "_blocking-rustls"))]
         if cause.is::<rustls::Error>() {
             return true;
         }
-        #[cfg(feature = "async-tls-native")]
-        if cause.is::<hyper_tls::native_tls::Error>() {
-            return true;
-        }
-        #[cfg(all(feature = "blocking-tls-native", not(feature = "async-tls-native")))]
+        #[cfg(any(feature = "async-tls-native", feature = "blocking-tls-native"))]
         if cause.is::<native_tls::Error>() {
             return true;
         }

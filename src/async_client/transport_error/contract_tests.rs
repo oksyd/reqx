@@ -96,14 +96,7 @@ fn classify_transport_error_source_chain_prefers_structured_io_errors() {
     );
 }
 
-#[cfg(all(
-    feature = "_async",
-    any(
-        feature = "async-tls-rustls-ring",
-        feature = "async-tls-rustls-aws-lc-rs",
-        feature = "async-tls-rustls-graviola"
-    )
-))]
+#[cfg(feature = "_async-rustls")]
 #[test]
 fn classify_transport_error_source_chain_detects_rustls_errors() {
     let tls_error = WrappedSourceError {
@@ -115,14 +108,7 @@ fn classify_transport_error_source_chain_detects_rustls_errors() {
     );
 }
 
-#[cfg(all(
-    feature = "_async",
-    any(
-        feature = "async-tls-rustls-ring",
-        feature = "async-tls-rustls-aws-lc-rs",
-        feature = "async-tls-rustls-graviola"
-    )
-))]
+#[cfg(feature = "_async-rustls")]
 #[test]
 fn classify_transport_error_source_chain_prefers_nested_tls_over_io_kind() {
     let tls_io = io::Error::new(

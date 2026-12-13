@@ -77,18 +77,18 @@ jobs:
           cargo nextest run --all-features
 
   msrv:
-    name: msrv / ubuntu-26.04 / 1.100.0
+    name: msrv / ubuntu-26.04 / 1.100.1
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
-      RUSTUP_TOOLCHAIN: 1.100.0
+      RUSTUP_TOOLCHAIN: 1.100.1
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Rust cache
         uses: actions/cache@v6
@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
-      RUSTUP_TOOLCHAIN: 1.100.0
+      RUSTUP_TOOLCHAIN: 1.100.1
     strategy:
       fail-fast: false
       matrix:
@@ -148,36 +148,32 @@ jobs:
               cargo nextest run --no-default-features --features async-tls-rustls-graviola,blocking-tls-rustls-graviola,compression,resumable-upload-async
           - name: hybrid-graviola-no-provider
             command: cargo nextest run --no-default-features --features async-tls-rustls-graviola,blocking-tls-rustls-graviola,async-tls-rustls-no-provider,blocking-tls-rustls-no-provider,compression,resumable-upload-async
-          - name: graviola-dependencies
+          - name: tls-provider-dependencies
             command: |
-              graph=$(mktemp)
-              for features in async-tls-rustls-graviola blocking-tls-rustls-graviola async-tls-rustls-graviola,blocking-tls-rustls-graviola; do
-                cargo tree --no-default-features --features "$features" -e normal,build --prefix none --format '{p}' > "$graph"
-                grep -Eq '^rustls-graviola v' "$graph"
-                if grep -Eq '^(ring|aws-lc-rs|aws-lc-sys) v' "$graph"; then
-                  cat "$graph"
+              set -euo pipefail
+              check_tls_providers() {
+                local expected="$1" actual
+                shift
+                actual=$(cargo tree --prefix none --format '{p}' "$@" |
+                  awk '/^(ring|aws-lc-rs|aws-lc-sys|graviola|rustls-graviola) v/ {print $1}' | sort -u | paste -sd' ')
+                if [[ "$actual" != "$expected" ]]; then
+                  echo "Unexpected TLS dependencies for ${*:-default} (expected '$expected', found '$actual')"
                   exit 1
                 fi
+              }
+              check_tls_providers "graviola rustls-graviola" -e normal,build
+              check_tls_providers "graviola rustls-graviola" -e normal,build,dev
+              for tls in rustls-ring rustls-aws-lc-rs rustls-graviola rustls-no-provider native; do
+                case "$tls" in
+                  rustls-ring) expected="ring" ;;
+                  rustls-aws-lc-rs) expected="aws-lc-rs aws-lc-sys" ;;
+                  rustls-graviola) expected="graviola rustls-graviola" ;;
+                  rustls-no-provider|native) expected="" ;;
+                esac
+                for features in "async-tls-$tls" "blocking-tls-$tls" "async-tls-$tls,blocking-tls-$tls"; do
+                  check_tls_providers "$expected" -e normal,build --no-default-features --features "$features"
+                done
               done
-              cargo tree -e normal,build --prefix none --format '{p}' > "$graph"
-              if grep -Eq '^(graviola|rustls-graviola) v' "$graph"; then
-                cat "$graph"
-                exit 1
-              fi
-              rm "$graph"
-          - name: no-provider-dependencies
-            command: |
-              graph=$(mktemp)
-              for features in async-tls-rustls-no-provider blocking-tls-rustls-no-provider async-tls-rustls-no-provider,blocking-tls-rustls-no-provider; do
-                cargo tree --no-default-features --features "$features" -e normal,build --prefix none --format '{p}' > "$graph"
-                if grep -Eq '^(ring|aws-lc-rs|aws-lc-sys) v' "$graph"; then
-                  cat "$graph"
-                  exit 1
-                fi
-              done
-              cargo tree --no-default-features --features async-tls-rustls-ring -e normal,build --prefix none --format '{p}' > "$graph"
-              grep -Eq '^ring v' "$graph"
-              rm "$graph"
           - name: async-native
             command: cargo nextest run --tests --no-default-features --features async-tls-native,compression,resumable-upload-async
           - name: blocking-rustls-ring
@@ -191,9 +187,9 @@ jobs:
           - name: hybrid-rustls-aws-lc-rs
             command: cargo check --lib --tests --no-default-features --features async-tls-rustls-aws-lc-rs,blocking-tls-rustls-aws-lc-rs
           - name: hybrid-async-ring-blocking-aws-lc-rs
-            command: cargo check --lib --tests --no-default-features --features async-tls-rustls-ring,blocking-tls-rustls-aws-lc-rs
+            command: cargo nextest run --tests --no-default-features --features async-tls-rustls-ring,blocking-tls-rustls-aws-lc-rs
           - name: hybrid-async-aws-lc-rs-blocking-ring
-            command: cargo check --lib --tests --no-default-features --features async-tls-rustls-aws-lc-rs,blocking-tls-rustls-ring
+            command: cargo nextest run --tests --no-default-features --features async-tls-rustls-aws-lc-rs,blocking-tls-rustls-ring
           - name: async-all-tls-backends
             command: cargo check --lib --tests --no-default-features --features async-tls-rustls-ring,async-tls-rustls-aws-lc-rs,async-tls-rustls-graviola,async-tls-rustls-no-provider,async-tls-native
           - name: blocking-all-tls-backends
@@ -204,12 +200,15 @@ jobs:
             command: cargo test --lib --no-default-features
           - name: internal-feature-guards
             command: |
-              async_guard_log="$(mktemp)"
-              blocking_guard_log="$(mktemp)"
-              ! cargo check --lib --no-default-features --features _async >"$async_guard_log" 2>&1
-              ! cargo check --lib --no-default-features --features _blocking >"$blocking_guard_log" 2>&1
-              grep -Fq '`_async` is internal; enable an `async-tls-*` feature instead' "$async_guard_log"
-              grep -Fq '`_blocking` is internal; enable a `blocking-tls-*` feature instead' "$blocking_guard_log"
+              for transport in async blocking; do
+                for features in "_$transport" "_$transport-rustls" "_$transport-rustls,$transport-tls-native"; do
+                  if output=$(cargo check --lib --no-default-features --features "$features" 2>&1); then
+                    echo "Invalid internal feature combination accepted: $features"
+                    exit 1
+                  fi
+                  grep -Fq "\`${features%%,*}\` is internal" <<< "$output" || { echo "$output"; exit 1; }
+                done
+              done
           - name: compression-gzip-only
             command: cargo test --lib --no-default-features --features compression-gzip
           - name: compression-brotli-only
@@ -237,7 +236,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy
 
       - name: Rust cache
         uses: actions/cache@v6

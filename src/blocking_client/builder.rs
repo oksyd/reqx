@@ -66,6 +66,9 @@ impl ClientBuilder {
     /// Unsupported backend-specific combinations return [`crate::Error::TlsConfig`].
     pub fn build(mut self) -> crate::Result<Client> {
         let dns_overrides = self.validate()?;
+        let tls_backend = self
+            .tls_options
+            .select_backend(crate::tls::TlsBackend::for_blocking())?;
 
         let otel = if self.otel_enabled {
             OtelTelemetry::try_enabled(
@@ -84,7 +87,7 @@ impl ClientBuilder {
         });
 
         let (direct_config, proxy_config_for_agent) = make_agent_configs(
-            self.tls_backend,
+            tls_backend,
             &self.tls_options,
             self.pool_idle_timeout,
             self.pool_max_idle_per_host,
@@ -131,7 +134,7 @@ impl ClientBuilder {
                 )
                 .map(Arc::new),
                 server_throttle_scope: self.server_throttle_scope,
-                tls_backend: self.tls_backend,
+                tls_backend,
                 transport: TransportAgents {
                     direct,
                     proxy: proxied,

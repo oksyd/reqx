@@ -44,11 +44,7 @@ struct AttemptResponse {
 impl Client {
     /// Starts building a client for requests rooted at `base_url`.
     pub fn builder(base_url: impl Into<String>) -> ClientBuilder {
-        ClientBuilder::new(
-            base_url,
-            super::builder::BlockingTransportOptions::default(),
-            super::transport::default_tls_backend(),
-        )
+        ClientBuilder::new(base_url)
     }
 
     /// Starts building a request with an explicit HTTP method.

@@ -531,10 +531,10 @@ impl CountingServer {
                             }
 
                             let _ = read_request(&mut stream);
-                            let _ = write_response(&mut stream, &response);
-
-                            served.fetch_add(1, Ordering::SeqCst);
+                            // Publish the counts before the client can observe the response.
                             active.fetch_sub(1, Ordering::SeqCst);
+                            served.fetch_add(1, Ordering::SeqCst);
+                            let _ = write_response(&mut stream, &response);
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -3085,29 +3085,6 @@ fn blocking_build_rejects_base_url_with_query() {
         }
         other => panic!("unexpected error: {other}"),
     }
-}
-
-#[cfg(any(
-    feature = "blocking-tls-rustls-ring",
-    feature = "blocking-tls-rustls-aws-lc-rs"
-))]
-#[test]
-fn blocking_tls_root_store_system_accepts_custom_roots() {
-    support::install_crypto_provider();
-    let custom_der = rustls_native_certs::load_native_certs()
-        .certs
-        .into_iter()
-        .next()
-        .map(|certificate| certificate.as_ref().to_vec());
-    let Some(custom_der) = custom_der else {
-        return;
-    };
-
-    let result = Client::builder("https://api.example.com")
-        .tls_root_store(TlsRootStore::System)
-        .tls_root_ca_der(custom_der)
-        .build();
-    result.expect("system root store should allow appending custom roots");
 }
 
 #[cfg(feature = "blocking-tls-native")]

@@ -10,13 +10,14 @@ timeouts, streaming, and pluggable TLS backends.
 
 ## Installation
 
-Requires Rust 1.100.0 or newer.
+Requires Rust 1.100.1 or newer.
 
 ```bash
 cargo add reqx
 ```
 
-The default build enables the async client, rustls with ring, and gzip decoding.
+The default build enables the async client, rustls with [Graviola](https://github.com/ctz/graviola#limitations),
+and gzip decoding. Graviola requires a supported `x86_64` or `aarch64` CPU.
 
 ## Documentation
 

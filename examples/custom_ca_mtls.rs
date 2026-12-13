@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use reqx::prelude::TlsBackend;
 use reqx::prelude::{Client, TlsRootStore};
 
 #[tokio::main]
@@ -10,68 +9,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client_cert_chain_pem = std::fs::read("certs/client-cert-chain.pem")?;
     let client_key_pem = std::fs::read("certs/client-key.pem")?;
 
-    let mut builder = Client::builder("https://minio.internal.example.com")
+    #[cfg(feature = "async-tls-rustls-no-provider")]
+    rustls_graviola::default_provider()
+        .install_default()
+        .expect("install application crypto provider");
+
+    let client = Client::builder("https://minio.internal.example.com")
         .client_name("reqx-example-custom-ca-mtls")
         .request_timeout(Duration::from_secs(5))
         .tls_root_store(TlsRootStore::Specific)
         .tls_root_ca_pem(ca_pem)
-        .tls_client_identity_pem(client_cert_chain_pem, client_key_pem);
-
-    #[cfg(feature = "async-tls-native")]
-    {
-        builder = builder.tls_backend(TlsBackend::NativeTls);
-    }
-
-    #[cfg(all(
-        not(feature = "async-tls-native"),
-        feature = "async-tls-rustls-aws-lc-rs"
-    ))]
-    {
-        builder = builder.tls_backend(TlsBackend::RustlsAwsLcRs);
-    }
-
-    #[cfg(all(
-        not(feature = "async-tls-native"),
-        not(feature = "async-tls-rustls-aws-lc-rs"),
-        feature = "async-tls-rustls-ring"
-    ))]
-    {
-        builder = builder.tls_backend(TlsBackend::RustlsRing);
-    }
-
-    #[cfg(all(
-        not(feature = "async-tls-native"),
-        not(feature = "async-tls-rustls-aws-lc-rs"),
-        not(feature = "async-tls-rustls-ring"),
-        not(feature = "async-tls-rustls-graviola"),
-        feature = "async-tls-rustls-no-provider"
-    ))]
-    {
-        rustls_graviola::default_provider()
-            .install_default()
-            .expect("install application crypto provider");
-        builder = builder.tls_backend(TlsBackend::RustlsNoProvider);
-    }
-
-    #[cfg(all(
-        not(feature = "async-tls-native"),
-        not(feature = "async-tls-rustls-aws-lc-rs"),
-        not(feature = "async-tls-rustls-ring"),
-        feature = "async-tls-rustls-graviola"
-    ))]
-    {
-        builder = builder.tls_backend(TlsBackend::RustlsGraviola);
-    }
-
-    let client = builder.build()?;
+        .tls_client_identity_pem(client_cert_chain_pem, client_key_pem)
+        .build()?;
 
     println!("selected tls backend = {:?}", client.tls_backend());
 
-    // If you use native-tls and PKCS#12 identity:
+    // For a native TLS client with a PKCS#12 identity, use the following.
     //
     // let identity_p12 = std::fs::read("certs/client-identity.p12")?;
     // let client = Client::builder("https://minio.internal.example.com")
-    //     .tls_backend(TlsBackend::NativeTls)
+    //     .tls_backend(reqx::TlsBackend::NativeTls)
     //     .tls_root_store(TlsRootStore::Specific)
     //     .tls_root_ca_pem(std::fs::read("certs/ca.pem")?)
     //     .tls_client_identity_pkcs12(identity_p12, "changeit")
