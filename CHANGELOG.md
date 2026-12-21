@@ -7,6 +7,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - Release reqx version 0.2.17
+- Release reqx version 0.2.18
 ## [0.2.16] - 2026-11-13
 
 ### ⚙️ Miscellaneous Tasks
