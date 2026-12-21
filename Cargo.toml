@@ -63,7 +63,7 @@ blocking-tls-native = ["_blocking", "dep:native-tls", "ureq/native-tls-no-defaul
 otel = ["dep:opentelemetry"]
 
 [dependencies]
-tokio = { version = "1.54.2", default-features = false, features = ["io-util", "rt", "sync", "time"], optional = true }
+tokio = { version = "1.55.0", default-features = false, features = ["io-util", "rt", "sync", "time"], optional = true }
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"], optional = true }
 futures-core = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
@@ -72,13 +72,13 @@ bytes = { version = "1.12.2", default-features = false, features = ["std"] }
 ipnet = { version = "2.12.3", default-features = false, features = ["std"] }
 http = { version = "1.6.0", default-features = false, features = ["std"] }
 http-body-util = { version = "0.1.5", default-features = false, optional = true }
-httpdate = { version = "1.0.3", default-features = false }
+httpdate = { version = "1.0.4", default-features = false }
 hyper = { version = "1.13.1", default-features = false, features = ["client", "http1", "http2"], optional = true }
 hyper-util = { version = "0.1.22", default-features = false, features = ["client-legacy", "client-proxy", "http1", "http2", "tokio"], optional = true }
 tower-service = { version = "0.3.3", default-features = false, optional = true }
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 
-hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2"], optional = true }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "http2"], optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"], optional = true }
 graviola = { version = "0.4.6", default-features = false, optional = true }
 rustls-graviola = { version = "0.4.6", default-features = false, optional = true }
@@ -96,25 +96,25 @@ serde_urlencoded = { version = "0.7.1", default-features = false }
 md5 = { version = "0.8.1", default-features = false, optional = true }
 sha2 = { version = "0.11.3", default-features = false, optional = true }
 
-brotli = { version = "9.1.5", default-features = false, features = ["std"], optional = true }
+brotli = { version = "9.1.6", default-features = false, features = ["std"], optional = true }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
 zstd = { version = "0.14.5", default-features = false, optional = true }
 
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 rand = { version = "0.10.5", default-features = false, features = ["thread_rng"] }
-tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
+tracing = { version = "0.1.45", default-features = false, features = ["std"], optional = true }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"], optional = true }
 
 [dev-dependencies]
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing"] }
 criterion = { version = "0.8.2", default-features = false, features = ["async_tokio"] }
 graviola = "0.4.6"
-pem = "4.0.0"
+pem = "4.0.1"
 rcgen = { version = "0.14.12", default-features = false, features = ["pem"] }
 rustls-graviola = "0.4.6"
-tokio = { version = "1.54.2", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry", "std"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 
 [[bench]]
